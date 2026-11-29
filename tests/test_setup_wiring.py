@@ -50,3 +50,14 @@ def test_scan_marks_are_stored_per_config_entry():
     store_cls.assert_called_once_with(hass, 1, "perific.energy_statistics.abc123")
     assert importer._store is store_cls.return_value
     _close_coroutines(entry)
+
+
+def test_importer_gets_the_calibration_options():
+    from types import MappingProxyType
+
+    hass, entry, hub = MagicMock(), MagicMock(), MagicMock()
+    entry.options = MappingProxyType({"calibration": {"7": {"scale": 1.1, "offset": 0.5}}})
+    with patch.object(integration, "async_track_time_change"):
+        importer = integration.start_energy_statistics(hass, entry, hub, [MagicMock()])
+    assert importer._calibration == {"7": {"scale": 1.1, "offset": 0.5}}
+    _close_coroutines(entry)

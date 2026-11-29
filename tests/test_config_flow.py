@@ -237,3 +237,44 @@ async def test_password_rejected_while_running_starts_reauth(hass):
         await hass.async_block_till_done()
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert any(f["context"]["source"] == config_entries.SOURCE_REAUTH for f in flows)
+
+
+# --- calibration options ---
+
+def _entry_with_devices(hass, devices):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+
+    class Coordinator:
+        pass
+
+    coordinator = Coordinator()
+    coordinator.devices = devices
+    entry.runtime_data = coordinator
+    return entry
+
+
+async def test_calibration_options_for_a_first_generation_device(hass):
+    from custom_components.perific.coordinator import Device
+
+    entry = _entry_with_devices(hass, [Device(id=7, name="Effektvakt", type="Phase",
+                                              item_sub_type="CurrentSensor")])
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "calibrate"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"scale": 1.077, "offset": 0.677}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["calibration"] == {"7": {"scale": 1.077, "offset": 0.677}}
+
+
+async def test_no_calibration_for_meter_counter_devices(hass):
+    from custom_components.perific.coordinator import Device
+
+    entry = _entry_with_devices(hass, [Device(id=1, name="Lastbalancer", type="Phase",
+                                              item_sub_type="EM2One")])
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_calibration"

@@ -32,9 +32,7 @@ rules:
     status: exempt
     comment: No service actions.
   config-entry-unloading: done
-  docs-configuration-parameters:
-    status: exempt
-    comment: No options flow.
+  docs-configuration-parameters: done  # README: calibrating first-generation devices
   docs-installation-parameters: done
   entity-unavailable: done  # unavailable after 3 minutes without data
   integration-owner: done

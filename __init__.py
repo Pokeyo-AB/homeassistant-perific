@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -53,6 +54,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
 
         start_energy_statistics(hass, entry, hub, entry.runtime_data.devices)
+        # New calibration: reload, so the energy history is rebuilt with it.
+        entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
         return True
     except (ConfigEntryAuthFailed, ConfigEntryNotReady):
@@ -63,14 +66,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
         return False
 
 
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
 def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImporter:
     """Import energy history now, then at :10 past every hour.
 
     Each run is a background task of the config entry, so unloading or
     reloading the integration cancels a run in progress.
     """
+    options = entry.options if isinstance(entry.options, Mapping) else {}
+    calibration = options.get("calibration")
     importer = EnergyStatisticsImporter(
-        hass, hub, devices, store=Store(hass, 1, f"perific.energy_statistics.{entry.entry_id}")
+        hass,
+        hub,
+        devices,
+        store=Store(hass, 1, f"perific.energy_statistics.{entry.entry_id}"),
+        calibration=dict(calibration) if isinstance(calibration, Mapping) else {},
     )
 
     @callback

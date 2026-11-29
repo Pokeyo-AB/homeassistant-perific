@@ -113,5 +113,27 @@
         "name": "Meter online"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Calibrate energy",
+        "description": "Choose the device to calibrate.",
+        "data": {
+          "device": "Device"
+        }
+      },
+      "calibrate": {
+        "title": "Calibrate {device}",
+        "description": "{device} has no meter counter, so its energy is estimated from current × voltage, which reads high. Compare it with your real meter and set: calibrated kWh per hour = scale × estimate − offset. Saving rebuilds the energy history.",
+        "data": {
+          "scale": "Scale",
+          "offset": "Offset (kWh per hour)"
+        }
+      }
+    },
+    "abort": {
+      "no_calibration": "Your Perific devices report the meter's own energy counter, so there is nothing to calibrate."
+    }
   }
 }

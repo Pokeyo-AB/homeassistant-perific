@@ -7,14 +7,19 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .hub import CannotConnect, Hub, InvalidAuth
 
-from .const import DOMAIN, API_URL
+from .const import API_URL, DOMAIN, LEGACY_SUB_TYPES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +50,11 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Perific."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return PerificOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -98,4 +108,70 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=STEP_REAUTH_DATA_SCHEMA,
             description_placeholders={"username": entry.data[CONF_USERNAME]},
             errors=errors,
+        )
+
+
+class PerificOptionsFlow(OptionsFlow):
+    """Calibration of first-generation (current-sensor) devices.
+
+    Their energy is estimated from current x voltage, which reads high; a
+    per-device scale and offset bring it in line with the real meter:
+    calibrated kWh per hour = max(0, scale x estimate - offset).
+    """
+
+    def __init__(self) -> None:
+        self._device_id: str | None = None
+
+    def _devices(self) -> list:
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        return [
+            d for d in (getattr(coordinator, "devices", None) or [])
+            if getattr(d, "item_sub_type", None) in LEGACY_SUB_TYPES
+        ]
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        devices = self._devices()
+        if not devices:
+            return self.async_abort(reason="no_calibration")
+        if len(devices) == 1:
+            self._device_id = str(devices[0].id)
+            return await self.async_step_calibrate()
+        if user_input is not None:
+            self._device_id = user_input["device"]
+            return await self.async_step_calibrate()
+        options = [SelectOptionDict(value=str(d.id), label=d.name) for d in devices]
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {vol.Required("device"): SelectSelector(SelectSelectorConfig(options=options))}
+            ),
+        )
+
+    async def async_step_calibrate(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        calibration = dict(self.config_entry.options.get("calibration") or {})
+        if user_input is not None:
+            calibration[self._device_id] = {
+                "scale": user_input["scale"],
+                "offset": user_input["offset"],
+            }
+            return self.async_create_entry(
+                data={**self.config_entry.options, "calibration": calibration}
+            )
+        device = next(d for d in self._devices() if str(d.id) == self._device_id)
+        current = calibration.get(self._device_id) or {}
+        return self.async_show_form(
+            step_id="calibrate",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("scale", default=current.get("scale", 1.0)): vol.All(
+                        vol.Coerce(float), vol.Range(min=0.1, max=3.0)
+                    ),
+                    vol.Required("offset", default=current.get("offset", 0.0)): vol.All(
+                        vol.Coerce(float), vol.Range(min=0.0, max=10.0)
+                    ),
+                }
+            ),
+            description_placeholders={"device": device.name},
         )

@@ -197,6 +197,10 @@ KINDS_EM1 = (
     Kind("import_l3", "import L3", "em1"),
 )
 NOMINAL_VOLTAGE = 230.0
+# An hour above this is a garbage value (about 3 x 63 A at 250 V); it is dropped.
+MAX_HOUR_KWH = 50.0
+# Bump when the EM1 calculation changes: EM1 statistics are then rebuilt.
+EM1_METHOD_VERSION = 2
 
 
 def kinds_for(device) -> tuple[Kind, ...]:
@@ -208,11 +212,12 @@ def kinds_for(device) -> tuple[Kind, ...]:
     return KINDS
 
 
-def em1_settings(user_settings) -> tuple[float, float]:
-    """(voltage, L4 multiply factor) from a first-gen device's settings.
+def em1_settings(user_settings) -> tuple[float, float, bool]:
+    """(voltage, L4 multiply factor, has production) from a first-gen device's settings.
 
-    As the Perific app reads them: phase.voltage (230 if unset), and the
-    multiply factor of the "1P" node when the phase type includes "1P".
+    As the Perific app reads them: phase.voltage (230 if unset), and, when the
+    phase type includes "1P" (a production channel on L4), that node's
+    multiply factor. Without "1P" the 4th channel is not production.
     """
     def number(value):
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
@@ -220,14 +225,15 @@ def em1_settings(user_settings) -> tuple[float, float]:
 
     phase = user_settings.get("phase") if isinstance(user_settings, dict) else None
     if not isinstance(phase, dict):
-        return NOMINAL_VOLTAGE, 1
+        return NOMINAL_VOLTAGE, 1, False
     voltage = number(phase.get("voltage")) or NOMINAL_VOLTAGE
     l4_factor = 1
-    if "1P" in str(phase.get("type") or ""):
+    has_production = "1P" in str(phase.get("type") or "")
+    if has_production:
         nodes = phase.get("nodelist") if isinstance(phase.get("nodelist"), list) else []
         node = next((n for n in nodes if isinstance(n, dict) and n.get("type") == "1P"), None)
         l4_factor = number(node.get("multiplyfactor") if node else None) or 1
-    return voltage, l4_factor
+    return voltage, l4_factor, has_production
 
 
 def _em1_phase_kwh(data, channel: int, voltage: float = NOMINAL_VOLTAGE) -> float | None:
@@ -247,27 +253,55 @@ def _em1_phase_kwh(data, channel: int, voltage: float = NOMINAL_VOLTAGE) -> floa
     return currents[channel] * volt / 1000
 
 
+def _calibrate(raw: float, calibration) -> float:
+    """User calibration of an estimated hour: max(0, scale x raw - offset)."""
+    scale, offset = calibration
+    return max(0.0, scale * raw - offset)
+
+
 def em1_hour_kwh(
-    data, kind_key: str, voltage: float = NOMINAL_VOLTAGE, l4_factor: float = 1
+    data,
+    kind_key: str,
+    voltage: float = NOMINAL_VOLTAGE,
+    l4_factor: float = 1,
+    has_production: bool = False,
+    calibration: tuple[float, float] | None = None,
 ) -> float | None:
     """Energy of one hourly EM1 row for a statistic, or None if unknown.
 
-    L4 (channel 4) is production, so it becomes export (times its factor).
+    L4 is production (export, times its factor) only when the settings say
+    so. Estimated import is calibrated (the phases in proportion, so they
+    still add up); the optical sensor's real energy is not. Hours above
+    MAX_HOUR_KWH are garbage and give None.
     """
+
+    def capped(value):
+        return None if value is None or value > MAX_HOUR_KWH else value
+
+    if kind_key == "export":
+        if not has_production:
+            return None
+        l4 = capped(_em1_phase_kwh(data, 3, voltage))
+        return None if l4 is None else l4 * l4_factor
+
+    phases = [capped(_em1_phase_kwh(data, c, voltage)) for c in range(3)]
+    present = [p for p in phases if p is not None]
+    raw_total = sum(present) if present else None
     if kind_key == "import":
         # A zero/empty optical counter means no optical sensor reading.
         eye_max = (data.eyeemax or [None])[0]
         eye_min = (data.eyeemin or [None])[0]
         if eye_max and eye_min is not None:
             delta = eye_max - eye_min
-            return delta / 1000 / 3600 if delta >= 0 else None
-        phases = [p for p in (_em1_phase_kwh(data, c, voltage) for c in range(3)) if p is not None]
-        return sum(phases) if phases else None
-    if kind_key == "export":
-        l4 = _em1_phase_kwh(data, 3, voltage)
-        return None if l4 is None else l4 * l4_factor
+            return capped(delta / 1000 / 3600) if delta >= 0 else None
+        if raw_total is None:
+            return None
+        return _calibrate(raw_total, calibration) if calibration else raw_total
     if kind_key.startswith("import_l"):
-        return _em1_phase_kwh(data, int(kind_key[-1]) - 1, voltage)
+        phase = phases[int(kind_key[-1]) - 1]
+        if phase is None or not calibration:
+            return phase
+        return phase * _calibrate(raw_total, calibration) / raw_total if raw_total else 0.0
     return None
 
 
@@ -319,6 +353,8 @@ class EnergyStatisticsImporter:
         add: Callable[[dict, list[dict]], None] | None = None,
         chunk: timedelta = timedelta(days=7),
         store=None,
+        calibration: dict | None = None,
+        clear: Callable[[list[str]], None] | None = None,
     ) -> None:
         self._hass = hass
         self._hub = hub
@@ -336,6 +372,11 @@ class EnergyStatisticsImporter:
         # Statistics that have had rows imported; one of these with no stored
         # rows was deleted by the user and is rebuilt from the start.
         self._has_rows: set[str] = set()
+        # device id (str) -> {"scale": float, "offset": float}, from the options.
+        self._calibration = calibration or {}
+        self._clear = clear or self._recorder_clear
+        # device id (str) -> how its EM1 statistics were last calculated.
+        self._em1_signature: dict[str, str] = {}
 
     async def _load_scanned(self) -> dict[str, datetime]:
         if self._scanned_to is None:
@@ -347,6 +388,7 @@ class EnergyStatisticsImporter:
                 except (TypeError, ValueError):
                     _LOGGER.debug("Ignoring bad scan mark %r for %s", ts, sid)
             self._has_rows = set(data.get("has_rows") or [])
+            self._em1_signature = dict(data.get("em1_signature") or {})
         return self._scanned_to
 
     async def _save_scanned(self) -> None:
@@ -355,6 +397,7 @@ class EnergyStatisticsImporter:
                 {
                     "scanned_to": {sid: ts.isoformat() for sid, ts in self._scanned_to.items()},
                     "has_rows": sorted(self._has_rows),
+                    "em1_signature": self._em1_signature,
                 }
             )
 
@@ -378,6 +421,7 @@ class EnergyStatisticsImporter:
     async def _import_device(self, device, now: datetime) -> None:
         tz = await self._time_zone(device)
         kinds = kinds_for(device)
+        em1_args = self._em1_args(device) if kinds is KINDS_EM1 else None
         scanned = await self._load_scanned()
         first_hour = self._first_hour(device, tz, now)
         # kind key -> [last_start, last_state, last_sum]
@@ -385,9 +429,10 @@ class EnergyStatisticsImporter:
         starts: list[datetime] = []
         # The running hour is never imported, so the next run fetches it again.
         complete_until = now.replace(minute=0, second=0, microsecond=0)
+        rebuilt = em1_args is not None and self._rebuild_if_changed(device, kinds, em1_args, scanned)
         for kind in kinds:
             sid = statistic_id(kind.key, device.id)
-            last = await self._get_last(sid)
+            last = None if rebuilt else await self._get_last(sid)
             state[kind.key] = list(last) if last else [None, None, None]
             has_stored_rows = bool(last and last[0] is not None)
             start = last[0] + HOUR if has_stored_rows else first_hour
@@ -437,12 +482,12 @@ class EnergyStatisticsImporter:
         last_start, last_state, last_sum = state[kind.key]
         is_counter = kind.index is None and kind.field != "em1"
         if kind.field == "em1":
-            voltage, l4_factor = em1_settings(getattr(device, "user_settings", None))
+            em1_args = self._em1_args(device)
             values = [
                 (start, v)
                 for start, v in _hourly_values(
                     points, tz, chunk_start,
-                    lambda d: em1_hour_kwh(d, kind.key, voltage, l4_factor),
+                    lambda d: em1_hour_kwh(d, kind.key, **em1_args),
                 )
                 if v >= 0
             ]
@@ -461,6 +506,40 @@ class EnergyStatisticsImporter:
         last = rows[-1]
         state[kind.key] = [last["start"], last.get("state"), last["sum"]]
         return True
+
+    def _em1_args(self, device) -> dict:
+        """Settings and calibration for em1_hour_kwh."""
+        voltage, l4_factor, has_production = em1_settings(getattr(device, "user_settings", None))
+        cal = self._calibration.get(str(device.id)) or {}
+        scale, offset = float(cal.get("scale", 1.0)), float(cal.get("offset", 0.0))
+        calibration = None if (scale, offset) == (1.0, 0.0) else (scale, offset)
+        return {"voltage": voltage, "l4_factor": l4_factor,
+                "has_production": has_production, "calibration": calibration}
+
+    def _rebuild_if_changed(self, device, kinds, em1_args, scanned) -> bool:
+        """Clear a device's EM1 statistics when their calculation changed.
+
+        A new method version (e.g. upgrading from 1.5, which could import
+        phantom export) or a new calibration means the stored history no
+        longer matches; it is cleared and imported again from the start.
+        """
+        signature = f"v{EM1_METHOD_VERSION}:{sorted(em1_args.items())}"
+        key = str(device.id)
+        if self._em1_signature.get(key) == signature:
+            return False
+        sids = [statistic_id(kind.key, device.id) for kind in kinds]
+        self._clear(sids)
+        for kind, sid in zip(kinds, sids):
+            scanned.pop(_mark_key(kind, device.id), None)
+            self._has_rows.discard(sid)
+        self._em1_signature[key] = signature
+        _LOGGER.info("Rebuilding the energy history of %s (calculation changed)", device.name)
+        return True
+
+    def _recorder_clear(self, statistic_ids: list[str]) -> None:
+        from homeassistant.components.recorder import get_instance
+
+        get_instance(self._hass).async_clear_statistics(statistic_ids)
 
     @staticmethod
     async def _time_zone(device) -> ZoneInfo:

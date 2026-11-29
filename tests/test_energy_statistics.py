@@ -166,7 +166,8 @@ def _importer(hub, last=None, chunk_days=7, store=None):
         added.append((metadata, rows))
 
     imp = EnergyStatisticsImporter(None, hub, [DEVICE], get_last=get_last, add=add,
-                                   chunk=timedelta(days=chunk_days), store=store)
+                                   chunk=timedelta(days=chunk_days), store=store,
+                                   clear=lambda ids: None)
     return imp, added
 
 
@@ -514,7 +515,8 @@ def test_em1_phase_energy_is_current_times_voltage():
     d = _data(iavg=[1.0, 2.0, 3.0, 0.5], uavg=[230, 230, 230, 0])
     assert round(em1_hour_kwh(d, "import_l1"), 6) == 0.23
     assert round(em1_hour_kwh(d, "import_l3"), 6) == 0.69
-    assert round(em1_hour_kwh(d, "export"), 6) == 0.115  # L4 production, voltage of L1
+    assert em1_hour_kwh(d, "export") is None  # no production channel in the settings
+    assert round(em1_hour_kwh(d, "export", has_production=True), 6) == 0.115  # voltage of L1
     assert round(em1_hour_kwh(d, "import"), 6) == 1.38
 
 
@@ -556,7 +558,8 @@ def test_em1_device_statistics_imported():
     by_id = {m["statistic_id"]: rows for m, rows in added}
     assert [round(r["sum"], 6) for r in by_id["perific:energy_import_l1_1"]] == [0.23, 0.69]
     assert [round(r["sum"], 6) for r in by_id["perific:energy_import_1"]] == [1.38, 2.76]
-    assert [round(r["sum"], 6) for r in by_id["perific:energy_export_1"]] == [0.115, 0.115]
+    # No production channel in the (empty) settings: L4 is not export.
+    assert "perific:energy_export_1" not in by_id
 
 
 def test_em1_settings_voltage_and_l4_factor():
@@ -564,15 +567,14 @@ def test_em1_settings_voltage_and_l4_factor():
 
     settings = {"phase": {"type": "3P+1P", "voltage": 240, "nodelist": [
         {"type": "3P", "multiplyfactor": 1}, {"type": "1P", "multiplyfactor": 3}]}}
-    voltage, l4_factor = em1_settings(settings)
-    assert (voltage, l4_factor) == (240, 3)
-    assert em1_settings({}) == (230.0, 1)
-    assert em1_settings(None) == (230.0, 1)
-    assert em1_settings({"phase": {"type": "3P", "nodelist": [{"type": "1P", "multiplyfactor": 3}]}}) == (230.0, 1)
+    assert em1_settings(settings) == (240, 3, True)
+    assert em1_settings({}) == (230.0, 1, False)
+    assert em1_settings(None) == (230.0, 1, False)
+    assert em1_settings({"phase": {"type": "3P", "nodelist": [{"type": "1P", "multiplyfactor": 3}]}}) == (230.0, 1, False)
 
     d = _data(iavg=[1.0, 0.0, 0.0, 1.0])  # no measured voltage
     assert round(em1_hour_kwh(d, "import_l1", voltage=240), 6) == 0.24
-    assert round(em1_hour_kwh(d, "export", voltage=240, l4_factor=3), 6) == 0.72
+    assert round(em1_hour_kwh(d, "export", voltage=240, l4_factor=3, has_production=True), 6) == 0.72
 
 
 def test_device_keeps_user_settings():
@@ -643,7 +645,77 @@ def test_odd_payload_shapes_do_not_break_parsing():
 def test_em1_settings_tolerate_bad_shapes():
     from perific_integration.energy_statistics import em1_settings
 
-    assert em1_settings({"phase": "3P"}) == (230.0, 1)
-    assert em1_settings({"phase": {"type": "3P+1P", "voltage": True, "nodelist": ["x", None]}}) == (230.0, 1)
-    assert em1_settings('{"phase": {"voltage": 240}}') == (230.0, 1)  # not parsed here
+    assert em1_settings({"phase": "3P"}) == (230.0, 1, False)
+    assert em1_settings({"phase": {"type": "3P+1P", "voltage": True, "nodelist": ["x", None]}}) == (230.0, 1, True)
+    assert em1_settings('{"phase": {"voltage": 240}}') == (230.0, 1, False)  # not parsed here
 
+
+
+
+# --- EM1 export guard, sanity cap and calibration ---
+
+from perific_integration.energy_statistics import MAX_HOUR_KWH  # noqa: E402
+
+
+def test_em1_hours_above_the_cap_are_dropped():
+    # zucram's history had hours of exactly 246.9 kWh export on L4.
+    d = _data(iavg=[1.0, 1.0, 1.0, 1073.5], uavg=[230, 230, 230, 0])
+    assert em1_hour_kwh(d, "export", has_production=True) is None
+    huge = _data(iavg=[400.0, 400.0, 400.0])
+    assert em1_hour_kwh(huge, "import") is None
+    assert MAX_HOUR_KWH == 50.0
+
+
+def test_em1_calibration_scales_import_and_phases_in_proportion():
+    d = _data(iavg=[1.0, 2.0, 3.0], uavg=[230, 230, 230])  # raw 0.23 + 0.46 + 0.69 = 1.38
+    cal = (1.077, 0.677)
+    total = em1_hour_kwh(d, "import", calibration=cal)
+    assert round(total, 6) == round(1.077 * 1.38 - 0.677, 6)
+    phases = [em1_hour_kwh(d, f"import_l{i}", calibration=cal) for i in (1, 2, 3)]
+    assert round(sum(phases), 6) == round(total, 6)
+    assert round(phases[2] / phases[0], 6) == 3.0
+
+
+def test_em1_calibration_never_negative_and_skips_optical():
+    idle = _data(iavg=[0.2, 0.2, 0.2])  # raw 0.138 kWh, below the offset
+    assert em1_hour_kwh(idle, "import", calibration=(1.077, 0.677)) == 0.0
+    assert em1_hour_kwh(idle, "import_l1", calibration=(1.077, 0.677)) == 0.0
+    optical = _data(iavg=[9.0, 9.0, 9.0], eyeemin=[1_000_000.0], eyeemax=[4_600_000.0])
+    assert round(em1_hour_kwh(optical, "import", calibration=(2.0, 1.0)), 6) == 1.0
+
+
+def _em1_device(**kw):
+    return Device(id=1, name="Effektvakt", type="Phase", item_sub_type="CurrentSensor",
+                  creation_time="2026-11-01T10:00:00", time_zone="Europe/Stockholm", **kw)
+
+
+def _em1_importer(store, calibration=None):
+    hub = _em1_hub()
+    cleared = []
+    imp, added = _importer(hub, store=store)
+    imp._devices = [_em1_device()]
+    imp._calibration = calibration or {}
+    imp._clear = lambda ids: cleared.append(sorted(ids))
+    return imp, added, cleared
+
+
+def test_em1_statistics_rebuilt_when_method_or_calibration_changes():
+    store = FakeStore()
+    now = datetime(2026, 11, 20, 15, 30, tzinfo=UTC)
+    imp, added, cleared = _em1_importer(store)
+    asyncio.run(imp.async_run(now))
+    # First run after upgrading from 1.5: old (possibly phantom) EM1 rows are cleared.
+    assert cleared == [sorted(["perific:energy_import_1", "perific:energy_export_1",
+                               "perific:energy_import_l1_1", "perific:energy_import_l2_1",
+                               "perific:energy_import_l3_1"])]
+    # Same settings again: nothing is cleared.
+    imp2, _, cleared2 = _em1_importer(store)
+    asyncio.run(imp2.async_run(now))
+    assert cleared2 == []
+    # New calibration: cleared and imported again from the start.
+    imp3, added3, cleared3 = _em1_importer(store, calibration={"1": {"scale": 1.077, "offset": 0.677}})
+    asyncio.run(imp3.async_run(now))
+    assert len(cleared3) == 1
+    first = min(r["start"] for m, rows in added3 if m["statistic_id"] == "perific:energy_import_1"
+                for r in rows)
+    assert first == datetime(2026, 11, 1, 9, tzinfo=UTC)

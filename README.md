@@ -93,10 +93,24 @@ into long-term statistics, back to the day the device was set up:
   to see which phase carries the load.
 - On first-generation devices the history is worked out the way the Perific app
   does it: the hourly average current × voltage (measured, else the voltage set in
-  the Perific app, else 230 V), with L4 as production (export, times the L4
-  multiply factor from the Perific settings), or the optical sensor's energy
-  counter when there is one. Current × voltage ignores the power factor, so it
-  reads somewhat high.
+  the Perific app, else 230 V), or the optical sensor's energy counter when there
+  is one. L4 counts as production (export) only when the Perific settings define
+  a production channel. Hours above 50 kWh are treated as bad data and skipped.
+  Current × voltage ignores the power factor, so it reads high, especially at low
+  load: calibrate it (below) before using it for costs.
+
+### Calibrating first-generation devices
+
+Compare the *energy import* statistic with your real meter (your grid operator's
+hourly or daily values) over a few weeks, then open **Settings → Devices &
+services → Perific → Configure** and set, per device:
+
+calibrated kWh per hour = **scale** × estimate − **offset**
+
+For example, one user's fit was scale 1.077 and offset 0.677 kWh per hour, which
+landed within 1 % of the meter. The phases L1–L3 are scaled in proportion, and the
+optical sensor's energy (real) is not changed. Saving rebuilds the device's energy
+history with the new values.
 - You can also pick *energy import* as the Energy dashboard's grid source to see the
   full history there. Home Assistant then cannot calculate cost from a price sensor
   (imported statistics need a cost statistic), so you get kWh without cost.
