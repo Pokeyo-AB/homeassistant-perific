@@ -46,6 +46,20 @@ def account_id(username: str) -> str:
     return username.strip().lower()
 
 
+async def _login_errors(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, str]:
+    """Try the login; the form errors to show, or {} when it worked."""
+    try:
+        await validate_input(hass, data)
+    except CannotConnect:
+        return {"base": "cannot_connect"}
+    except InvalidAuth:
+        return {"base": "invalid_auth"}
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("Unexpected exception")
+        return {"base": "unknown"}
+    return {}
+
+
 class ConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Perific."""
 
@@ -65,17 +79,11 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
             user_input = {**user_input, CONF_USERNAME: user_input[CONF_USERNAME].strip()}
             await self.async_set_unique_id(account_id(user_input[CONF_USERNAME]))
             self._abort_if_unique_id_configured()
-            try:
-                info = await validate_input(self.hass, user_input)
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except Exception:
-                _LOGGER.exception("Unexpected exception")
-                errors["base"] = "unknown"
-            else:
-                return self.async_create_entry(title=info["title"], data=user_input)
+            errors = await _login_errors(self.hass, user_input)
+            if not errors:
+                return self.async_create_entry(
+                    title=f"Perific Cloud ({user_input[CONF_USERNAME]})", data=user_input
+                )
 
         return self.async_show_form(
             step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
@@ -92,21 +100,35 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             data = {**entry.data, CONF_PASSWORD: user_input[CONF_PASSWORD]}
-            try:
-                await validate_input(self.hass, data)
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except Exception:
-                _LOGGER.exception("Unexpected exception")
-                errors["base"] = "unknown"
-            else:
+            errors = await _login_errors(self.hass, data)
+            if not errors:
                 return self.async_update_reload_and_abort(entry, data=data)
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=STEP_REAUTH_DATA_SCHEMA,
             description_placeholders={"username": entry.data[CONF_USERNAME]},
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the password, or how the account is written (same account)."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            user_input = {**user_input, CONF_USERNAME: user_input[CONF_USERNAME].strip()}
+            await self.async_set_unique_id(account_id(user_input[CONF_USERNAME]))
+            # Another account belongs in its own entry, with its own history.
+            self._abort_if_unique_id_mismatch(reason="wrong_account")
+            errors = await _login_errors(self.hass, user_input)
+            if not errors:
+                return self.async_update_reload_and_abort(entry, data=user_input)
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_USER_DATA_SCHEMA, {CONF_USERNAME: entry.data[CONF_USERNAME]}
+            ),
             errors=errors,
         )
 
