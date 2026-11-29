@@ -121,9 +121,9 @@ class RateLimiter:
         return False
 
 
-def _timeout(seconds: int) -> Any:
-    """aiohttp takes a plain number of seconds; its stubs only list ClientTimeout."""
-    return seconds
+def _timeout(seconds: int) -> aiohttp.ClientTimeout:
+    """Total time a request may take."""
+    return aiohttp.ClientTimeout(total=seconds)
 
 
 # Minimum time between the start of two calls to the Perific API.

@@ -430,6 +430,8 @@ async def async_setup_entry(
 
     @callback
     def _add_new_devices() -> None:
+        # Forget removed devices, so one that comes back gets entities again.
+        known.intersection_update(d.id for d in coordinator.devices)
         new = [d for d in coordinator.devices if d.id not in known]
         known.update(d.id for d in new)
         entities = [

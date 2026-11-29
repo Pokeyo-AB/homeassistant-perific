@@ -182,6 +182,15 @@ period: day
 days_to_show: 30
 ```
 
+## Devices added or removed
+
+The integration checks your Perific account's device list every hour. A new
+device gets its sensors without a restart. A device that has been gone from the
+account for a day is removed from Home Assistant together with its entities; a
+device that only drops out briefly is kept. You can also delete a device by hand
+once it is no longer on the account. The last device on an account is never
+removed automatically.
+
 ## Removal
 
 1. **Settings → Devices & services → Perific → ⋮ → Delete**.
