@@ -22,13 +22,16 @@ You need a Perific account (the one you use in the Perific app) and Home Assista
 
 ## Installation
 
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Pokeyo-AB&repository=homeassistant-perific&category=integration)
+[![Open your Home Assistant instance and start setting up Perific.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=perific)
+
 ### Marketplace / HACS (recommended)
 
 1. On Home Assistant 2026.11+: **Settings → Marketplace → Add from link**, and add
    `https://github.com/Pokeyo-AB/homeassistant-perific`.
    With HACS: **HACS → ⋮ → Custom repositories**, the same URL, category *Integration*.
-2. Install **Perific Meter** and restart Home Assistant.
-3. **Settings → Devices & services → Add integration → Perific Meter**, and sign in
+2. Install **Perific** and restart Home Assistant.
+3. **Settings → Devices & services → Add integration → Perific**, and sign in
    with your Perific account.
 
 Updates then show up in the Marketplace / HACS like any other integration.
