@@ -712,10 +712,16 @@ def test_em1_statistics_rebuilt_when_method_or_calibration_changes():
     imp2, _, cleared2 = _em1_importer(store)
     asyncio.run(imp2.async_run(now))
     assert cleared2 == []
-    # New calibration: cleared and imported again from the start.
+    # New calibration (from the beginning): imported again from the start,
+    # overwriting the rows; nothing is cleared.
     imp3, added3, cleared3 = _em1_importer(store, calibration={"1": {"scale": 1.077, "offset": 0.677}})
+
+    async def nothing_before(sid, when):
+        return None
+
+    imp3._get_before = nothing_before
     asyncio.run(imp3.async_run(now))
-    assert len(cleared3) == 1
+    assert cleared3 == []
     first = min(r["start"] for m, rows in added3 if m["statistic_id"] == "perific:energy_import_1"
                 for r in rows)
     assert first == datetime(2026, 11, 1, 9, tzinfo=UTC)
@@ -744,3 +750,155 @@ def test_em1_garbage_hour_is_dropped_as_a_whole():
     d = _data(iavg=[195.0, 195.0, 195.0], uavg=[230, 230, 230])
     assert em1_hour_kwh(d, "import") is None
     assert em1_hour_kwh(d, "import_l1") is None
+
+
+# --- calibration periods (#18) ---
+
+from perific_integration.energy_statistics import calibration_periods  # noqa: E402
+
+IMPORT_ID = "perific:energy_import_1"
+
+
+def test_calibration_periods_accept_the_old_single_calibration():
+    assert calibration_periods({"scale": 1.1, "offset": 0.5}) == [(None, 1.1, 0.5)]
+    assert calibration_periods([
+        {"from": "2026-11-10", "scale": 2.0, "offset": 0.0},
+        {"from": None, "scale": 1.1, "offset": 0.5},
+    ]) == [(None, 1.1, 0.5), ("2026-11-10", 2.0, 0.0)]
+    assert calibration_periods(None) == []
+    assert calibration_periods([{"from": "garbage", "scale": 1}, "x"]) == []
+
+
+def _period_importer(store, periods, before=None):
+    """EM1 importer with calibration periods; `before` fakes the stored row
+    just before a rebuild date (start, state, sum)."""
+    imp, added, cleared = _em1_importer(store, calibration={"1": periods} if periods else None)
+    asked = []
+    # A recorder that remembers the last row per statistic across runs.
+    db = store.__dict__.setdefault("db", {})
+    add = imp._add
+
+    def remember(metadata, rows):
+        add(metadata, rows)
+        last = rows[-1]
+        db[metadata["statistic_id"]] = (last["start"], last.get("state"), last["sum"])
+
+    async def get_last(sid):
+        return db.get(sid)
+
+    imp._add, imp._get_last = remember, get_last
+
+    async def get_before(sid, when):
+        asked.append((sid, when))
+        return before
+
+    imp._get_before = get_before
+    return imp, added, cleared, asked
+
+
+def _import_rows(added):
+    return sorted((r["start"], r["sum"]) for m, rows in added
+                  if m["statistic_id"] == IMPORT_ID for r in rows)
+
+
+CAL_NOW = datetime(2026, 11, 20, 15, 30, tzinfo=UTC)
+RAW = 0.69  # 3 x 1 A x 230 V for an hour
+
+
+def _settled_store(periods=None):
+    store = FakeStore()
+    imp, *_ = _period_importer(store, periods)
+    asyncio.run(imp.async_run(CAL_NOW))
+    return store
+
+
+def test_calibration_from_a_date_rebuilds_only_from_that_date():
+    store = _settled_store()
+    base = (datetime(2026, 11, 9, 9, tzinfo=UTC), None, 6.21)  # 9 hours x 0.69
+    imp, added, cleared, asked = _period_importer(
+        store, [{"from": "2026-11-10", "scale": 2.0, "offset": 0.0}], before=base)
+    asyncio.run(imp.async_run(CAL_NOW))
+    assert cleared == []  # nothing deleted
+    rows = _import_rows(added)
+    # Local midnight 2026-11-10 in Stockholm is 23:00 UTC the day before.
+    assert asked[0] == (IMPORT_ID, datetime(2026, 11, 9, 23, tzinfo=UTC))
+    assert rows[0][0] == datetime(2026, 11, 10, 9, tzinfo=UTC)
+    assert abs(rows[0][1] - (6.21 + 2 * RAW)) < 1e-9  # continues from the stored sum
+    assert len(rows) == 10  # 10th..19th
+    # Applied: the next run does nothing more.
+    imp2, added2, cleared2, asked2 = _period_importer(
+        store, [{"from": "2026-11-10", "scale": 2.0, "offset": 0.0}], before=base)
+    asyncio.run(imp2.async_run(CAL_NOW))
+    assert asked2 == [] and _import_rows(added2) == []
+
+
+def test_each_hour_uses_the_period_in_effect():
+    store = FakeStore()
+    imp, added, _, _ = _period_importer(store, [
+        {"from": None, "scale": 1.0, "offset": 0.0},
+        {"from": "2026-11-10", "scale": 2.0, "offset": 0.0},
+    ])
+    asyncio.run(imp.async_run(CAL_NOW))
+    rows = _import_rows(added)
+    sums = [s for _, s in rows]
+    steps = [round(b - a, 6) for a, b in zip([0.0] + sums, sums)]
+    assert steps[:9] == [RAW] * 9  # 1st..9th: no calibration
+    assert steps[9:] == [round(2 * RAW, 6)] * 10  # from the 10th: scale 2
+
+
+def test_calibration_from_the_beginning_rebuilds_all_without_clearing():
+    store = _settled_store()
+    imp, added, cleared, asked = _period_importer(
+        store, [{"from": None, "scale": 2.0, "offset": 0.0}], before=None)
+    asyncio.run(imp.async_run(CAL_NOW))
+    assert cleared == []
+    rows = _import_rows(added)
+    assert rows[0][0] == datetime(2026, 11, 1, 9, tzinfo=UTC)
+    assert abs(rows[-1][1] - 19 * 2 * RAW) < 1e-9
+
+
+def test_removing_a_period_rebuilds_from_its_date():
+    periods = [{"from": "2026-11-10", "scale": 2.0, "offset": 0.0}]
+    store = _settled_store(periods)
+    base = (datetime(2026, 11, 9, 9, tzinfo=UTC), None, 6.21)
+    imp, added, _, asked = _period_importer(store, None, before=base)
+    asyncio.run(imp.async_run(CAL_NOW))
+    assert asked[0][1] == datetime(2026, 11, 9, 23, tzinfo=UTC)
+    rows = _import_rows(added)
+    assert abs(rows[-1][1] - (6.21 + 10 * RAW)) < 1e-9
+
+
+def test_partial_rebuild_is_retried_when_perific_fails():
+    store = _settled_store()
+    periods = [{"from": "2026-11-10", "scale": 2.0, "offset": 0.0}]
+    base = (datetime(2026, 11, 9, 9, tzinfo=UTC), None, 6.21)
+    imp, _, _, _ = _period_importer(store, periods, before=base)
+
+    async def down(*args):
+        raise RuntimeError("perific down")
+
+    imp._hub.get_phase_data = down
+    asyncio.run(imp.async_run(CAL_NOW))
+    imp2, added2, _, asked2 = _period_importer(store, periods, before=base)
+    asyncio.run(imp2.async_run(CAL_NOW))
+    assert asked2 and len(_import_rows(added2)) == 10
+
+
+def test_upgrade_from_a_single_calibration_rebuilds_nothing():
+    """1.6/1.7 stored a signature with the calibration in it; upgrading keeps
+    the history as it is."""
+    from perific_integration.energy_statistics import EM1_METHOD_VERSION
+
+    old_args = {"voltage": 230.0, "l4_factor": 1, "has_production": False,
+                "calibration": (1.077, 0.677)}
+    store = FakeStore({"scanned_to": {}, "has_rows": [],
+                       "em1_signature": {"1": f"v{EM1_METHOD_VERSION}:{sorted(old_args.items())}"}})
+    last = {IMPORT_ID: (datetime(2026, 11, 19, 9, tzinfo=UTC), None, 10.0)}
+    imp, added, cleared, asked = _period_importer(store, {"scale": 1.077, "offset": 0.677})
+
+    async def get_last(sid):
+        return last.get(sid, (datetime(2026, 11, 19, 9, tzinfo=UTC), None, 1.0))
+
+    imp._get_last = get_last
+    asyncio.run(imp.async_run(CAL_NOW))
+    assert cleared == [] and asked == [] and _import_rows(added) == []

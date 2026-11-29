@@ -135,16 +135,34 @@
       },
       "calibrate": {
         "title": "Calibrate {device}",
-        "description": "{device} has no meter counter, so its energy is estimated from current × voltage, which reads high. Compare it with your real meter and set: calibrated kWh per hour = scale × estimate − offset. Saving rebuilds the energy history.",
+        "description": "{device} has no meter counter, so its energy is estimated from current × voltage, which reads high. Compare it with your real meter and set: calibrated kWh per hour = scale × estimate − offset.\n\nThe calibration applies from the chosen date: the energy history is recalculated from that date, and earlier hours keep their values. Pick a date on or before {first_day} to recalculate all history. A calibration with the same date replaces it.\n\nCalibrations so far:\n{periods}",
         "data": {
+          "apply_from": "Apply from",
           "scale": "Scale",
           "offset": "Offset (kWh per hour)"
+        }
+      },
+      "menu": {
+        "title": "Calibrate energy",
+        "menu_options": {
+          "calibrate": "Add or change a calibration",
+          "remove": "Remove calibrations"
+        }
+      },
+      "remove": {
+        "title": "Remove calibrations of {device}",
+        "description": "Hours of a removed calibration are recalculated with the one before it.",
+        "data": {
+          "periods": "Calibrations to remove"
         }
       }
     },
     "abort": {
       "no_calibration": "None of your Perific devices needs calibrating: they report the meter's own energy (meter counter or optical sensor).",
       "not_loaded": "Perific is not running right now. Check that it is set up and loaded, then try again."
+    },
+    "error": {
+      "future_date": "The date can't be in the future."
     }
   },
   "exceptions": {

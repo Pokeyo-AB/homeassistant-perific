@@ -113,6 +113,11 @@ async def test_energy_history_through_the_real_recorder(hass):
     assert last[sid][0]["sum"] == 3.0  # 10:00 is the baseline, then +1 per hour
     # The importer reads it back the same way on its next run.
     assert (await importer._recorder_get_last(sid))[2] == 3.0
+    # Rows are 09..12 UTC (10..13 Stockholm). The base for a rebuild from
+    # 12 UTC is the 11 UTC row; before the first row there is none.
+    before = await importer._recorder_get_before(sid, datetime(2026, 11, 29, 12, tzinfo=timezone.utc))
+    assert before[0] == datetime(2026, 11, 29, 11, tzinfo=timezone.utc) and before[2] == 2.0
+    assert await importer._recorder_get_before(sid, datetime(2026, 11, 29, 9, tzinfo=timezone.utc)) is None
 
 
 # --- devices added to or removed from the Perific account ---

@@ -3,3 +3,4 @@ venv*
 # Local planning notes (superpowers specs/plans) stay out of this public repo
 docs/superpowers/
 .superpowers/
+.coverage

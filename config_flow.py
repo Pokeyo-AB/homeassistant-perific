@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import logging
 from typing import Any
 
@@ -11,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    DateSelector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -21,6 +23,7 @@ from .coordinator import Device
 from .hub import CannotConnect, Hub, InvalidAuth
 
 from .const import API_URL, DOMAIN, LEGACY_SUB_TYPES
+from .energy_statistics import Period, calibration_periods
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -169,10 +172,10 @@ class PerificOptionsFlow(OptionsFlow):
             return self.async_abort(reason="no_calibration")
         if len(devices) == 1:
             self._device_id = str(devices[0].id)
-            return await self.async_step_calibrate()
+            return await self._device_chosen()
         if user_input is not None:
             self._device_id = user_input["device"]
-            return await self.async_step_calibrate()
+            return await self._device_chosen()
         options = [SelectOptionDict(value=str(d.id), label=d.name) for d in devices]
         return self.async_show_form(
             step_id="init",
@@ -181,33 +184,121 @@ class PerificOptionsFlow(OptionsFlow):
             ),
         )
 
+    def _periods(self) -> list[Period]:
+        calibration = self.config_entry.options.get("calibration") or {}
+        return calibration_periods(calibration.get(self._device_id))
+
+    def _save(self, periods: list[Period]) -> ConfigFlowResult:
+        calibration = dict(self.config_entry.options.get("calibration") or {})
+        assert self._device_id is not None
+        calibration[self._device_id] = [
+            {"from": start, "scale": scale, "offset": offset} for start, scale, offset in periods
+        ]
+        return self.async_create_entry(
+            data={**self.config_entry.options, "calibration": calibration}
+        )
+
+    async def _device_chosen(self) -> ConfigFlowResult:
+        if self._periods():
+            return await self.async_step_menu()
+        return await self.async_step_calibrate()
+
+    async def async_step_menu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add or change a calibration, or remove some."""
+        return self.async_show_menu(step_id="menu", menu_options=["calibrate", "remove"])
+
+    def _device(self) -> Device | None:
+        return next((d for d in self._devices() if str(d.id) == self._device_id), None)
+
+    @staticmethod
+    def _first_day(device: Device) -> date | None:
+        try:
+            return date.fromisoformat(str(device.creation_time)[:10])
+        except ValueError:
+            return None
+
+    def _describe(self, periods: list[Period], device: Device) -> dict[str, str]:
+        first = self._first_day(device)
+        lines = [
+            f"- from {start or 'the beginning'}: scale {scale}, offset {offset}"
+            for start, scale, offset in periods
+        ]
+        return {
+            "device": device.name,
+            "periods": "\n".join(lines) or "- none yet",
+            "first_day": first.isoformat() if first else "the beginning",
+        }
+
     async def async_step_calibrate(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        calibration = dict(self.config_entry.options.get("calibration") or {})
-        if user_input is not None:
-            calibration[self._device_id] = {
-                "scale": user_input["scale"],
-                "offset": user_input["offset"],
-            }
-            return self.async_create_entry(
-                data={**self.config_entry.options, "calibration": calibration}
-            )
-        device = next((d for d in self._devices() if str(d.id) == self._device_id), None)
+        """Add a calibration period, or replace the one with the same date."""
+        from homeassistant.util import dt as dt_util
+
+        device = self._device()
         if device is None:
             return self.async_abort(reason="not_loaded")
-        current = calibration.get(self._device_id) or {}
+        periods = self._periods()
+        errors: dict[str, str] = {}
+        today = dt_util.now().date()
+        if user_input is not None:
+            start = date.fromisoformat(str(user_input["apply_from"]))
+            first = self._first_day(device)
+            if start > today:
+                errors["apply_from"] = "future_date"
+            else:
+                key = None if first is None or start <= first else start.isoformat()
+                kept = [p for p in periods if p[0] != key]
+                return self._save(
+                    calibration_periods(
+                        [{"from": p[0], "scale": p[1], "offset": p[2]} for p in kept]
+                        + [{"from": key, "scale": user_input["scale"], "offset": user_input["offset"]}]
+                    )
+                )
+        latest = periods[-1] if periods else (None, 1.0, 0.0)
         return self.async_show_form(
             step_id="calibrate",
             data_schema=vol.Schema(
                 {
-                    vol.Required("scale", default=current.get("scale", 1.0)): vol.All(
+                    vol.Required("apply_from", default=today.isoformat()): DateSelector(),
+                    vol.Required("scale", default=latest[1]): vol.All(
                         vol.Coerce(float), vol.Range(min=0.1, max=3.0)
                     ),
-                    vol.Required("offset", default=current.get("offset", 0.0)): vol.All(
+                    vol.Required("offset", default=latest[2]): vol.All(
                         vol.Coerce(float), vol.Range(min=0.0, max=10.0)
                     ),
                 }
+            ),
+            description_placeholders=self._describe(periods, device),
+            errors=errors,
+        )
+
+    async def async_step_remove(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Remove calibration periods; their hours get the period before."""
+        device = self._device()
+        if device is None:
+            return self.async_abort(reason="not_loaded")
+        periods = self._periods()
+        if user_input is not None:
+            gone = set(user_input.get("periods") or [])
+            return self._save([p for p in periods if (p[0] or "beginning") not in gone])
+        options = [
+            SelectOptionDict(
+                value=p[0] or "beginning",
+                label=f"From {p[0] or 'the beginning'}: scale {p[1]}, offset {p[2]}",
+            )
+            for p in periods
+        ]
+        return self.async_show_form(
+            step_id="remove",
+            data_schema=vol.Schema(
+                {vol.Optional("periods", default=[]): SelectSelector(
+                    SelectSelectorConfig(options=options, multiple=True)
+                )}
             ),
             description_placeholders={"device": device.name},
         )
