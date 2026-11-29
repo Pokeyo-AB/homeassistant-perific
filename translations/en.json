@@ -39,16 +39,13 @@
         "name": "Current L3"
       },
       "minute_current_l1": {
-        "name": "Minute Current L1",
-        "icon": "mdi:flash"
+        "name": "Minute Current L1"
       },
       "minute_current_l2": {
-        "name": "Minute Current L2",
-        "icon": "mdi:flash"
+        "name": "Minute Current L2"
       },
       "minute_current_l3": {
-        "name": "Minute Current L3",
-        "icon": "mdi:flash"
+        "name": "Minute Current L3"
       },
       "power_l1": {
         "name": "Power L1"

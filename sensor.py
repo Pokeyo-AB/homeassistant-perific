@@ -69,6 +69,15 @@ class PerificSensorEntityDescription(SensorEntityDescription):
     packet: str = "real_time"
 
 
+MINUTE_CURRENT_KEYS = {ATTR_MINUTE_CURRENT_L1, ATTR_MINUTE_CURRENT_L2, ATTR_MINUTE_CURRENT_L3}
+
+
+def _reports_energy_counter(packets) -> bool:
+    """True if the device's minute packet carries the meter's kWh counter."""
+    minute = getattr(packets, "phase_minute", None) if packets else None
+    return bool(minute and minute.data.hwi)
+
+
 def safe_get(data, attr, index):
     """Return data.attr[index], or the whole value when index is -1.
 
@@ -423,6 +432,12 @@ class PerificSensor(PerificEntity, SensorEntity):
         self.entity_description = description
         self._attr_unique_id = f"{self.device.id}_{description.key}"
         self._attr_translation_key = description.translation_key
+        if description.key in MINUTE_CURRENT_KEYS and _reports_energy_counter(
+            coordinator.get_device_data(device_id)
+        ):
+            # With a meter counter (hwi) these duplicate Energy Total's purpose;
+            # keep them for devices that only report current.
+            self._attr_entity_registry_enabled_default = False
        
     @property 
     def native_value(self) -> float | None:

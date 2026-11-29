@@ -66,6 +66,15 @@
       },
       "firmware": {
         "default": "mdi:chip"
+      },
+      "minute_current_l1": {
+        "default": "mdi:flash"
+      },
+      "minute_current_l2": {
+        "default": "mdi:flash"
+      },
+      "minute_current_l3": {
+        "default": "mdi:flash"
       }
     }
   }
