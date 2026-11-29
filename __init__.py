@@ -16,10 +16,10 @@ from .const import API_URL
 from .energy_statistics import EnergyStatisticsImporter
 
 # Pre-import the sensor platform to avoid blocking import_module
-from . import sensor
+from . import binary_sensor, sensor
 
 _LOGGER = logging.getLogger(__name__)
-_PLATFORMS: list[Platform] = [Platform.SENSOR]
+_PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
 type HubConfigEntry = ConfigEntry[PerificCoordinator]  # noqa: F821
 

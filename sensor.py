@@ -1,5 +1,7 @@
 """Platform for sensor integration."""
 
+import logging
+
 from homeassistant.components.sensor import (
     SensorDeviceClass,
 )
@@ -13,6 +15,8 @@ from homeassistant.components.sensor import (
     SensorStateClass
 )
 from homeassistant.const import (
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
     UnitOfPower,
     UnitOfElectricPotential,
     UnitOfElectricCurrent,
@@ -42,14 +46,18 @@ from .const import (
     ATTR_ITEM_TYPE,
     ATTR_NAME,
     ATTR_SYSTEM_NAME,
-    ATTR_TIME_ZONE
+    ATTR_TIME_ZONE,
+    ATTR_WIFI_SIGNAL,
+    ATTR_FIRMWARE,
 )
 from .coordinator import PerificCoordinator
 from collections.abc import Callable
 from dataclasses import dataclass
 from .perific import ItemPacket
 
-from .entity import PerificEntity
+from .entity import PerificEntity, newest_packet
+
+_LOGGER = logging.getLogger(__name__)
 
 @dataclass(frozen=True, kw_only=True)
 class PerificSensorEntityDescription(SensorEntityDescription):
@@ -210,12 +218,29 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         value_func=lambda data: safe_get(data.data, "hwo", -1),
     ),
     PerificSensorEntityDescription(
+        key=ATTR_WIFI_SIGNAL,
+        translation_key="wifi_signal",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_func=lambda packet: packet.rssi,
+    ),
+    PerificSensorEntityDescription(
+        key=ATTR_FIRMWARE,
+        translation_key="firmware",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_func=lambda packet: packet.fw,
+    ),
+    PerificSensorEntityDescription(
         key=ATTR_MAC_ADDRESS,
         translation_key="mac_address",
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
         PerificSensorEntityDescription(
         key=ATTR_CREATION_TIME,
@@ -223,7 +248,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
     PerificSensorEntityDescription(
         key=ATTR_ID,
@@ -231,7 +258,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
     PerificSensorEntityDescription(
         key=ATTR_ITEM_CATEGORY,
@@ -239,7 +268,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
     PerificSensorEntityDescription(
         key=ATTR_ITEM_SUB_TYPE,
@@ -247,7 +278,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
     PerificSensorEntityDescription(
         key=ATTR_ITEM_TYPE,
@@ -255,7 +288,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
     PerificSensorEntityDescription(
         key=ATTR_NAME,
@@ -263,7 +298,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
     PerificSensorEntityDescription(
         key=ATTR_SYSTEM_NAME,
@@ -271,7 +308,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
     PerificSensorEntityDescription(
         key=ATTR_TIME_ZONE,
@@ -279,7 +318,9 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         device_class=None,
         state_class=None,
         native_unit_of_measurement=None,
-        value_func=lambda data: None,  # Placeholder, not used
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_func=lambda data: None,  # read from the device model
     ),
 )
 
@@ -309,6 +350,8 @@ async def async_setup_entry(
                 ATTR_POWER_TOTAL,
                 ATTR_ENERGY_TOTAL,
                 ATTR_ENERGY_EXPORT_TOTAL,
+                ATTR_WIFI_SIGNAL,
+                ATTR_FIRMWARE,
                 ATTR_MAC_ADDRESS,
                 ATTR_CREATION_TIME,
                 ATTR_ID,
@@ -337,7 +380,6 @@ class PerificSensor(PerificEntity, SensorEntity):
         self.entity_description = description
         self._attr_unique_id = f"{self.device.id}_{description.key}"
         self._attr_translation_key = description.translation_key
-        self._attr_name = f"Perific {self.device.name} {description.translation_key.replace('_', ' ').capitalize()}"
        
     @property 
     def native_value(self) -> float | None:
@@ -366,6 +408,9 @@ class PerificSensor(PerificEntity, SensorEntity):
         latest_data = self.coordinator.get_device_data(self.device.id)
         if not latest_data:
             return None
+        if key in (ATTR_WIFI_SIGNAL, ATTR_FIRMWARE):
+            packet = newest_packet(latest_data)
+            return self.entity_description.value_func(packet) if packet else None
         try:
             if key in (ATTR_ENERGY_TOTAL, ATTR_ENERGY_EXPORT_TOTAL):
                 if latest_data.phase_minute is None:

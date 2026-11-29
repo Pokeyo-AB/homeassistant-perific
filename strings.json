@@ -1,23 +1,23 @@
 {
   "config": {
+    "abort": {
+      "already_configured": "Device is already configured"
+    },
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_auth": "Invalid authentication",
+      "unknown": "Unexpected error"
+    },
     "step": {
       "user": {
         "data": {
-          "username": "[%key:common::config_flow::data::username%]",
-          "password": "[%key:common::config_flow::data::password%]"
+          "host": "Host",
+          "password": "Password",
+          "username": "Username"
         }
       }
-    },
-    "error": {
-      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
-      "unknown": "[%key:common::config_flow::error::unknown%]"
-    },
-    "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
     }
   },
-
   "entity": {
     "sensor": {
       "voltage_l1": {
@@ -55,42 +55,66 @@
       "power_l3": {
         "name": "Power L3",
         "icon": "mdi:flash"
-      }
-     "mac_address": {
-        "name": "MAC Address",
-        "icon": "mdi:lan"
-      }
-      "item_id": {
-        "name": "Item Id",
+      },
+      "energy_total": {
+        "name": "Energy Total",
+        "icon": "mdi:transmission-tower-import"
+      },
+      "energy_export_total": {
+        "name": "Energy Export Total",
+        "icon": "mdi:transmission-tower-export"
+      },
+      "power_total": {
+        "name": "Power total",
         "icon": "mdi:flash"
-      }
-      "Name": {
-        "name": "Name",
-        "icon": "mdi:flash"
-      }
-      "system_name": {
-        "name": "SystemN ame",
-        "icon": "mdi:flash"
-      }
-      "item_category": {
-        "name": "Item Category",
-        "icon": "mdi:flash"
-      }
-      "Item_type": {
-        "name": "Item Type",
-        "icon": "mdi:flash"
-      }
-      "item_sub_type": {
-        "name": "Item Sub Type",
-        "icon": "mdi:flash"
-      }
-      "time_zone": {
-        "name": "Time Zone",
-        "icon": "mdi:flash"
-      }
+      },
+      "mac_address": {
+        "name": "MAC address",
+        "icon": "mdi:network"
+      },
       "creation_time": {
-        "name": "Creation Time",
-        "icon": "mdi:flash"
+        "name": "Created",
+        "icon": "mdi:calendar"
+      },
+      "item_id": {
+        "name": "Item ID",
+        "icon": "mdi:identifier"
+      },
+      "item_category": {
+        "name": "Item category",
+        "icon": "mdi:shape"
+      },
+      "item_sub_type": {
+        "name": "Model",
+        "icon": "mdi:chip"
+      },
+      "item_type": {
+        "name": "Item type",
+        "icon": "mdi:shape-outline"
+      },
+      "name": {
+        "name": "Name",
+        "icon": "mdi:label"
+      },
+      "system_name": {
+        "name": "System name",
+        "icon": "mdi:label-outline"
+      },
+      "time_zone": {
+        "name": "Time zone",
+        "icon": "mdi:map-clock"
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi signal"
+      },
+      "firmware": {
+        "name": "Firmware",
+        "icon": "mdi:chip"
+      }
+    },
+    "binary_sensor": {
+      "online": {
+        "name": "Meter online"
       }
     }
   }

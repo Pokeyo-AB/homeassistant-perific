@@ -28,3 +28,6 @@ ATTR_ITEM_SUB_TYPE="ItemSubType"
 ATTR_MAC_ADDRESS="MacAddress"
 ATTR_TIME_ZONE="TimeZone"
 ATTR_CREATION_TIME="CreationTime"
+
+ATTR_WIFI_SIGNAL = "wifi_signal"
+ATTR_FIRMWARE = "firmware"

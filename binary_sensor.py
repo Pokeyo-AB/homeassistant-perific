@@ -1,0 +1,59 @@
+"""Meter online: whether Perific has recent data from the device."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
+
+from .coordinator import PerificCoordinator
+from .entity import PerificEntity, newest_packet
+
+# The meter sends a real-time packet every ~10 s and a minute packet every
+# minute; three minutes without either means it is offline.
+MAX_AGE = timedelta(minutes=3)
+
+
+def is_recent(ts_ms: int | None, now: datetime, max_age: timedelta = MAX_AGE) -> bool:
+    """True if a packet timestamp (ms since epoch) is within max_age of now."""
+    if ts_ms is None:
+        return False
+    return now.timestamp() * 1000 - ts_ms <= max_age.total_seconds() * 1000
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    config_entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    coordinator: PerificCoordinator = config_entry.runtime_data
+    async_add_entities(
+        PerificOnlineSensor(coordinator, device.id)
+        for device in coordinator.devices
+        if device.type == "Phase"
+    )
+
+
+class PerificOnlineSensor(PerificEntity, BinarySensorEntity):
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "online"
+
+    def __init__(self, coordinator: PerificCoordinator, device_id: int) -> None:
+        super().__init__(coordinator, device_id)
+        self._attr_unique_id = f"{self.device.id}_online"
+
+    def newest_packet_ts(self) -> int | None:
+        packet = newest_packet(self.coordinator.get_device_data(self.device.id))
+        return packet.ts if packet else None
+
+    @property
+    def is_on(self) -> bool:
+        return is_recent(self.newest_packet_ts(), dt_util.utcnow())
