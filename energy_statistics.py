@@ -32,6 +32,40 @@ def hourly_counter(
     one is the later (standard time) hour. When the fetch window starts at
     that later hour (`window_start`), a lone repeated row is the later one.
     """
+    return [
+        (start, value)
+        for start, value in _hourly_values(points, tz, window_start, lambda d: getattr(d, field, None))
+        if value > 0
+    ]
+
+
+def hourly_amounts(
+    points: list[PhaseDataPoint],
+    field: str,
+    index: int,
+    tz: ZoneInfo,
+    window_start: datetime | None = None,
+) -> list[tuple[datetime, float]]:
+    """Return (hour start in UTC, kWh in that hour) from a per-phase list field.
+
+    Unlike counters, 0 is a real value here (no draw on that phase).
+    """
+
+    def value_of(data):
+        values = getattr(data, field, None)
+        if not values or len(values) <= index:
+            return None
+        return values[index]
+
+    return [
+        (start, value)
+        for start, value in _hourly_values(points, tz, window_start, value_of)
+        if value >= 0
+    ]
+
+
+def _hourly_values(points, tz, window_start, value_of) -> list[tuple[datetime, float]]:
+    """Map Perific rows to (hour start in UTC, value), skipping missing values."""
     result: list[tuple[datetime, float]] = []
     seen: set[datetime] = set()
     previous_naive: datetime | None = None
@@ -47,8 +81,8 @@ def hourly_counter(
         naive = datetime.fromisoformat(point.ts)
         fold = 1 if naive == previous_naive else 0
         previous_naive = naive
-        value = getattr(point.data, field, None)
-        if value is None or value <= 0:
+        value = value_of(point.data)
+        if value is None:
             continue
         start = naive.replace(tzinfo=tz, fold=fold).astimezone(timezone.utc)
         if start in seen:
@@ -90,10 +124,30 @@ def build_rows(
     return rows
 
 
+def build_amount_rows(
+    amounts: list[tuple[datetime, float]],
+    last_sum: float | None,
+    now: datetime,
+) -> list[dict]:
+    """Statistic rows from per-hour amounts: the sum adds each hour's kWh.
+
+    The running hour is never included.
+    """
+    rows: list[dict] = []
+    total = last_sum or 0.0
+    for start, amount in amounts:
+        if start + HOUR > now:
+            break
+        total += amount
+        rows.append({"start": start, "sum": total})
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # Import into Home Assistant's long-term statistics
 # ---------------------------------------------------------------------------
 import asyncio  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
 import logging  # noqa: E402
 from collections.abc import Awaitable, Callable  # noqa: E402
 
@@ -102,7 +156,25 @@ _LOGGER = logging.getLogger(__name__)
 DEFAULT_TIME_ZONE = "Europe/Stockholm"
 # Fallback start when a device reports no creation time.
 FALLBACK_HISTORY = timedelta(days=30)
-KINDS = (("import", "hwi"), ("export", "hwo"))
+
+
+@dataclass(frozen=True)
+class Kind:
+    """One statistic per device: a counter (hwi/hwo) or a per-phase amount (hwpi)."""
+
+    key: str  # part of the statistic id
+    label: str  # part of the statistic name
+    field: str
+    index: int | None = None  # set for per-phase list fields
+
+
+KINDS = (
+    Kind("import", "import", "hwi"),
+    Kind("export", "export", "hwo"),
+    Kind("import_l1", "import L1", "hwpi", 0),
+    Kind("import_l2", "import L2", "hwpi", 1),
+    Kind("import_l3", "import L3", "hwpi", 2),
+)
 
 LastRow = tuple[datetime, float, float] | None
 
@@ -112,16 +184,16 @@ def statistic_id(kind: str, item_id: int) -> str:
     return f"perific:energy_{kind}_{item_id}"
 
 
-def _metadata(kind: str, device) -> dict:
+def _metadata(kind: Kind, device) -> dict:
     from homeassistant.components.recorder.models import (
         StatisticMeanType,
         StatisticMetaData,
     )
 
     metadata = {
-        "statistic_id": statistic_id(kind, device.id),
+        "statistic_id": statistic_id(kind.key, device.id),
         "source": "perific",
-        "name": f"Perific {device.name} energy {kind}",
+        "name": f"Perific {device.name} energy {kind.label}",
         "unit_of_measurement": "kWh",
         "has_sum": True,
         "mean_type": StatisticMeanType.NONE,
@@ -143,6 +215,7 @@ class EnergyStatisticsImporter:
         get_last: Callable[[str], Awaitable[LastRow]] | None = None,
         add: Callable[[dict, list[dict]], None] | None = None,
         chunk: timedelta = timedelta(days=7),
+        store=None,
     ) -> None:
         self._hass = hass
         self._hub = hub
@@ -151,9 +224,26 @@ class EnergyStatisticsImporter:
         self._add = add or self._recorder_add
         self._chunk = chunk
         self._lock = asyncio.Lock()
-        # device id -> first hour not yet fetched (kept in memory), so a device
-        # or kind without counters is not fetched from the start every hour.
-        self._fetched_to: dict[int, datetime] = {}
+        # statistic id -> first hour not yet scanned. Stored (Home Assistant
+        # Store) so that a statistic a device never reports, or stopped
+        # reporting, is not fetched from the start every hour or restart,
+        # while a newly added statistic is backfilled once.
+        self._store = store
+        self._scanned_to: dict[str, datetime] | None = None
+
+    async def _load_scanned(self) -> dict[str, datetime]:
+        if self._scanned_to is None:
+            data = (await self._store.async_load() if self._store else None) or {}
+            self._scanned_to = {
+                sid: datetime.fromisoformat(ts) for sid, ts in data.get("scanned_to", {}).items()
+            }
+        return self._scanned_to
+
+    async def _save_scanned(self) -> None:
+        if self._store and self._scanned_to is not None:
+            await self._store.async_save(
+                {"scanned_to": {sid: ts.isoformat() for sid, ts in self._scanned_to.items()}}
+            )
 
     async def async_run(self, now: datetime | None = None) -> None:
         """Import every complete hour not yet in the statistics."""
@@ -174,52 +264,65 @@ class EnergyStatisticsImporter:
 
     async def _import_device(self, device, now: datetime) -> None:
         tz = await self._time_zone(device)
-        state: dict[str, list] = {}  # kind -> [last_start, last_state, last_sum]
-        for kind, _ in KINDS:
-            last = await self._get_last(statistic_id(kind, device.id))
-            state[kind] = list(last) if last else [None, None, None]
-
-        # Continue after the newest stored hour, or after what this importer
-        # already fetched. A kind the device never reports, or stopped
-        # reporting, must not make every run fetch old history again.
-        known = [s[0] for s in state.values() if s[0] is not None]
-        fetch_from = max(known) + HOUR if known else self._first_hour(device, tz, now)
-        if device.id in self._fetched_to:
-            fetch_from = max(fetch_from, self._fetched_to[device.id])
+        scanned = await self._load_scanned()
+        first_hour = self._first_hour(device, tz, now)
+        # kind key -> [last_start, last_state, last_sum]
+        state: dict[str, list] = {}
+        starts: list[datetime] = []
+        for kind in KINDS:
+            sid = statistic_id(kind.key, device.id)
+            last = await self._get_last(sid)
+            state[kind.key] = list(last) if last else [None, None, None]
+            start = last[0] + HOUR if last and last[0] is not None else first_hour
+            if sid in scanned:
+                start = max(start, scanned[sid])
+            starts.append(start)
+        fetch_from = min(starts)
         # The running hour is never imported, so the next run fetches it again.
         complete_until = now.replace(minute=0, second=0, microsecond=0)
 
         chunk_start = fetch_from
-        while chunk_start + HOUR <= now:
-            chunk_end = min(chunk_start + self._chunk, now)
-            try:
-                points = await self._hub.get_phase_data(
-                    device.id,
-                    chunk_start.astimezone(tz).isoformat(),
-                    chunk_end.astimezone(tz).isoformat(),
-                    str(tz),
-                )
-            except Exception as err:  # noqa: BLE001 - resume on the next run
-                _LOGGER.warning(
-                    "Perific energy import for %s stopped at %s: %s; continuing next hour",
-                    device.name, chunk_start, err,
-                )
-                self._fetched_to[device.id] = min(chunk_start, complete_until)
-                return
+        try:
+            while chunk_start + HOUR <= now:
+                chunk_end = min(chunk_start + self._chunk, now)
+                try:
+                    points = await self._hub.get_phase_data(
+                        device.id,
+                        chunk_start.astimezone(tz).isoformat(),
+                        chunk_end.astimezone(tz).isoformat(),
+                        str(tz),
+                    )
+                except Exception as err:  # noqa: BLE001 - resume on the next run
+                    _LOGGER.warning(
+                        "Perific energy import for %s stopped at %s: %s; continuing next hour",
+                        device.name, chunk_start, err,
+                    )
+                    return
+                for kind in KINDS:
+                    self._add_kind(device, kind, state, points, tz, chunk_start, now)
+                chunk_start = chunk_end
+        finally:
+            reached = min(chunk_start, complete_until)
+            for kind in KINDS:
+                sid = statistic_id(kind.key, device.id)
+                scanned[sid] = max(scanned.get(sid, reached), reached)
+            await self._save_scanned()
 
-            for kind, field in KINDS:
-                last_start, last_state, last_sum = state[kind]
-                counter = [
-                    (start, value)
-                    for start, value in hourly_counter(points, field, tz, chunk_start)
-                    if last_start is None or start > last_start
-                ]
-                rows = build_rows(counter, last_state, last_sum, now)
-                if rows:
-                    self._add(_metadata(kind, device), rows)
-                    state[kind] = [rows[-1]["start"], rows[-1]["state"], rows[-1]["sum"]]
-            chunk_start = chunk_end
-        self._fetched_to[device.id] = min(chunk_start, complete_until)
+    def _add_kind(self, device, kind: Kind, state, points, tz, chunk_start, now) -> None:
+        last_start, last_state, last_sum = state[kind.key]
+        if kind.index is None:
+            values = hourly_counter(points, kind.field, tz, chunk_start)
+        else:
+            values = hourly_amounts(points, kind.field, kind.index, tz, chunk_start)
+        values = [(start, v) for start, v in values if last_start is None or start > last_start]
+        if kind.index is None:
+            rows = build_rows(values, last_state, last_sum, now)
+        else:
+            rows = build_amount_rows(values, last_sum, now)
+        if rows:
+            self._add(_metadata(kind, device), rows)
+            last = rows[-1]
+            state[kind.key] = [last["start"], last.get("state"), last["sum"]]
 
     @staticmethod
     async def _time_zone(device) -> ZoneInfo:

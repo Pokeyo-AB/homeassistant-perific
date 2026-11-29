@@ -11,6 +11,7 @@ from homeassistant.core import callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.storage import Store
 from .hub import Hub
 from .coordinator import PerificCoordinator
 from .const import API_URL
@@ -58,7 +59,9 @@ def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImport
     Each run is a background task of the config entry, so unloading or
     reloading the integration cancels a run in progress.
     """
-    importer = EnergyStatisticsImporter(hass, hub, devices)
+    importer = EnergyStatisticsImporter(
+        hass, hub, devices, store=Store(hass, 1, f"perific.energy_statistics.{entry.entry_id}")
+    )
 
     @callback
     def _run(_now=None) -> None:

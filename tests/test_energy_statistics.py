@@ -128,17 +128,34 @@ class FakeHub:
             raise RuntimeError("perific down")
         s, e = datetime.fromisoformat(start), datetime.fromisoformat(end)
         out = []
-        for ts, hwi, hwo in self.rows:
+        for row in self.rows:
+            ts, hwi, hwo = row[:3]
+            hwpi = row[3] if len(row) > 3 else None
             local = datetime.fromisoformat(ts).replace(tzinfo=STHLM)
             if s <= local < e:
                 data = {"dv": 2, "hwi": hwi}
                 if hwo is not None:
                     data["hwo"] = hwo
+                if hwpi is not None:
+                    data["hwpi"] = hwpi
                 out.append(PhaseDataPoint(ts=ts, data=data))
         return out
 
 
-def _importer(hub, last=None, chunk_days=7):
+class FakeStore:
+    def __init__(self, data=None):
+        self.data = data
+        self.saved = []
+
+    async def async_load(self):
+        return self.data
+
+    async def async_save(self, data):
+        self.data = data
+        self.saved.append(data)
+
+
+def _importer(hub, last=None, chunk_days=7, store=None):
     added = []
     last = last or {}
 
@@ -149,7 +166,7 @@ def _importer(hub, last=None, chunk_days=7):
         added.append((metadata, rows))
 
     imp = EnergyStatisticsImporter(None, hub, [DEVICE], get_last=get_last, add=add,
-                                   chunk=timedelta(days=chunk_days))
+                                   chunk=timedelta(days=chunk_days), store=store)
     return imp, added
 
 
@@ -182,7 +199,11 @@ def test_resumes_after_last_row():
     last_start = datetime(2026, 11, 1, 10, tzinfo=UTC)  # 11:00 local
     hub = FakeHub([("2026-11-01T11:00:00", 100.0, None), ("2026-11-01T12:00:00", 100.5, None),
                    ("2026-11-01T13:00:00", 102.0, None)])
-    imp, added = _importer(hub, last={"perific:energy_import_1": (last_start, 100.0, 50.0)})
+    others = {sid: "2026-11-01T11:00:00+00:00" for sid in (
+        "perific:energy_export_1", "perific:energy_import_l1_1", "perific:energy_import_l2_1",
+        "perific:energy_import_l3_1")}
+    imp, added = _importer(hub, last={"perific:energy_import_1": (last_start, 100.0, 50.0)},
+                           store=FakeStore({"scanned_to": others}))
     asyncio.run(imp.async_run(NOW))
     assert hub.calls[0][0].startswith("2026-11-01T12:00:00")
     rows = added[0][1]
@@ -261,8 +282,12 @@ def test_kind_that_stopped_does_not_force_refetch():
     import_last = (datetime(2026, 11, 1, 12, tzinfo=UTC), 103.0, 3.0)
     export_last = (datetime(2026, 10, 1, 12, tzinfo=UTC), 5.0, 0.0)
     hub = FakeHub([("2026-11-01T14:00:00", 104.0, None)])
+    scanned = {sid: "2026-11-01T13:00:00+00:00" for sid in (
+        "perific:energy_import_1", "perific:energy_export_1", "perific:energy_import_l1_1",
+        "perific:energy_import_l2_1", "perific:energy_import_l3_1")}
     imp, _ = _importer(hub, last={"perific:energy_import_1": import_last,
-                                  "perific:energy_export_1": export_last})
+                                  "perific:energy_export_1": export_last},
+                       store=FakeStore({"scanned_to": scanned}))
     asyncio.run(imp.async_run(NOW))
     assert len(hub.calls) == 1
     assert hub.calls[0][0].startswith("2026-11-01T14:00:00")
@@ -271,10 +296,10 @@ def test_kind_that_stopped_does_not_force_refetch():
 def test_metadata_matches_running_recorder():
     from homeassistant.components.recorder.models import StatisticMetaData
 
-    from perific_integration.energy_statistics import _metadata
+    from perific_integration.energy_statistics import KINDS, _metadata
 
     allowed = set(StatisticMetaData.__annotations__)
-    assert set(_metadata("import", DEVICE)) <= allowed
+    assert set(_metadata(KINDS[0], DEVICE)) <= allowed
 
 
 def test_error_on_one_device_does_not_stop_the_next():
@@ -348,3 +373,72 @@ def test_dst_both_repeated_rows_at_window_start():
     assert result == [(datetime(2025, 10, 26, 0, tzinfo=UTC), 2.0),
                       (datetime(2025, 10, 26, 1, tzinfo=UTC), 3.0),
                       (datetime(2025, 10, 26, 2, tzinfo=UTC), 4.0)]
+
+
+
+# --- per-phase energy (hwpi) ---
+
+from perific_integration.energy_statistics import build_amount_rows, hourly_amounts  # noqa: E402
+
+
+def _pp(ts, hwpi):
+    return PhaseDataPoint(ts=ts, data={"dv": 2, "hwpi": hwpi} if hwpi is not None else {"dv": 2})
+
+
+def test_hourly_amounts_picks_phase_and_keeps_zero():
+    points = [_pp("2026-11-01T01:00:00", [0.1, 0.0, 0.8]), _pp("2026-11-01T02:00:00", None),
+              _pp("2026-11-01T03:00:00", [0.2, 0.3])]
+    assert [v for _, v in hourly_amounts(points, "hwpi", 1, STHLM)] == [0.0, 0.3]
+    assert [v for _, v in hourly_amounts(points, "hwpi", 2, STHLM)] == [0.8]
+
+
+def test_build_amount_rows_accumulates():
+    rows = build_amount_rows([(_h(0), 0.5), (_h(1), 0.25), (_h(2), 0.0)], 10.0, LATER)
+    assert [r["sum"] for r in rows] == [10.5, 10.75, 10.75]
+    rows = build_amount_rows([(_h(9), 1.0), (_h(10), 1.0)], None,
+                             datetime(2026, 11, 1, 10, 30, tzinfo=UTC))
+    assert [r["sum"] for r in rows] == [1.0]
+
+
+def test_phase_statistics_imported():
+    hub = FakeHub([("2026-11-01T10:00:00", 100.0, None, [0.1, 0.2, 0.7]),
+                   ("2026-11-01T11:00:00", 101.0, None, [0.2, 0.3, 0.5])])
+    imp, added = _importer(hub)
+    asyncio.run(imp.async_run(NOW))
+    by_id = {m["statistic_id"]: (m, rows) for m, rows in added}
+    meta, rows = by_id["perific:energy_import_l3_1"]
+    assert meta["name"] == "Perific Lastbalancer energy import L3"
+    assert meta["unit_of_measurement"] == "kWh" and meta["has_sum"] is True
+    assert [round(r["sum"], 6) for r in rows] == [0.7, 1.2]
+    assert [round(r["sum"], 6) for r in by_id["perific:energy_import_l1_1"][1]] == [0.1, 0.3]
+
+
+def test_new_statistic_backfills_once_when_others_have_history():
+    # After an upgrade the total has history but the phase statistics do not:
+    # they are filled from the device's first data, without duplicating the total.
+    hub = FakeHub([("2026-11-01T10:00:00", 100.0, None, [0.1, 0.2, 0.7]),
+                   ("2026-11-01T11:00:00", 101.0, None, [0.2, 0.3, 0.5])])
+    total_last = (datetime(2026, 11, 1, 10, tzinfo=UTC), 101.0, 1.0)  # 11:00 local, stored
+    store = FakeStore()
+    imp, added = _importer(hub, last={"perific:energy_import_1": total_last}, store=store)
+    asyncio.run(imp.async_run(NOW))
+    ids = [m["statistic_id"] for m, _ in added]
+    assert "perific:energy_import_1" not in ids  # nothing new for the total
+    assert {"perific:energy_import_l1_1", "perific:energy_import_l2_1",
+            "perific:energy_import_l3_1"} <= set(ids)
+    assert store.saved, "scan marks must be stored"
+
+
+def test_scan_marks_survive_a_restart():
+    old = Device(id=1, name="Lastbalancer", type="Phase", creation_time="2026-09-01T00:00:00",
+                 time_zone="Europe/Stockholm")
+    store = FakeStore()
+    hub = FakeHub([])  # device reports no counters at all
+    imp, _ = _importer(hub, store=store)
+    imp._devices = [old]
+    asyncio.run(imp.async_run(NOW))
+    first = len(hub.calls)
+    imp2, _ = _importer(hub, store=store)  # a new importer = Home Assistant restarted
+    imp2._devices = [old]
+    asyncio.run(imp2.async_run(NOW + timedelta(hours=1)))
+    assert first > 5 and len(hub.calls) - first == 1

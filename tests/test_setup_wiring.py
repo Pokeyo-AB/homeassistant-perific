@@ -39,3 +39,14 @@ def test_hourly_run_is_an_entry_task():
     callback("2026-11-29T19:10:00")
     assert entry.async_create_background_task.call_count == 2
     _close_coroutines(entry)
+
+
+def test_scan_marks_are_stored_per_config_entry():
+    hass, entry, hub = MagicMock(), MagicMock(), MagicMock()
+    entry.entry_id = "abc123"
+    with patch.object(integration, "async_track_time_change"), \
+         patch.object(integration, "Store") as store_cls:
+        importer = integration.start_energy_statistics(hass, entry, hub, [MagicMock()])
+    store_cls.assert_called_once_with(hass, 1, "perific.energy_statistics.abc123")
+    assert importer._store is store_cls.return_value
+    _close_coroutines(entry)
