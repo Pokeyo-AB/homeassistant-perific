@@ -204,3 +204,19 @@ def test_device_info_has_public_model_and_internal_id():
     info = _sensor("current_l1").device_info
     assert info["model"] == "Perific One"
     assert info["model_id"] == "EM2One"
+
+
+def test_minute_currents_disabled_by_default_when_energy_counter_exists():
+    # PACKETS' minute packet has hwi: the device reports an energy counter.
+    assert _sensor("minute_current_l1").entity_registry_enabled_default is False
+    assert _sensor("current_l1").entity_registry_enabled_default is True
+
+
+def test_minute_currents_enabled_without_energy_counter():
+    no_counter = LatestPackets(**{"PhaseMinute": {
+        "hdr": 1004, "iid": 1, "ts": NOW_MS, "seqno": 1, "it": "Phase", "pv": 2, "fw": "4.2.3",
+        "rssi": -81, "data": {"iavg": [0.98, 1.07, 0.60, 0.0], "uavg": [231, 232, 233, 0]}}})
+    [description] = [d for d in SENSOR_TYPES if d.key == "minute_current_l1"]
+    sensor = PerificSensor(_coordinator(no_counter), DEVICE.id, description)
+    assert sensor.entity_registry_enabled_default is True
+    assert sensor.native_value == 0.98

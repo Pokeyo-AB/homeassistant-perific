@@ -53,6 +53,7 @@ Each Perific meter becomes a device with these entities:
 | Entity | Notes |
 |---|---|
 | Current L1–L3 | Real-time, every 10 seconds |
+| Minute current L1–L3 | Average over the last minute; steadier for estimating consumption on devices without an energy counter. Disabled by default on devices that report one |
 | Voltage L1–L3 | |
 | Power L1–L3, Power total | Voltage × current (apparent power). Reads higher than real consumption for motors and electronics; use the energy figures below for consumption |
 | Energy Total | The meter's own import counter (kWh). Exact, and the right source for the Energy dashboard |
