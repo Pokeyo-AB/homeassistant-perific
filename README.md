@@ -32,7 +32,12 @@ You need a Perific account (the one you use in the Perific app) and Home Assista
    With HACS: **HACS → ⋮ → Custom repositories**, the same URL, category *Integration*.
 2. Install **Perific** and restart Home Assistant.
 3. **Settings → Devices & services → Add integration → Perific**, and sign in
-   with your Perific account.
+   with your Perific account:
+   - **Username**: the e-mail address you sign in to the Perific app with.
+   - **Password**: your Perific account password.
+
+   One entry covers every device on the account. To add another Perific account,
+   add the integration again.
 
 Updates then show up in the Marketplace / HACS like any other integration.
 
@@ -66,6 +71,35 @@ Each Perific meter becomes a device with these entities:
 
 The device page shows the model (e.g. *Perific One*), the firmware and the serial
 number.
+
+## How data is updated
+
+- **Live values** (current, voltage, power, energy counter, Wi-Fi, online) are
+  polled from the Perific cloud every 10 seconds. If the cloud does not answer,
+  the last values are kept for up to 3 minutes before the entities become
+  unavailable.
+- **Energy history** is fetched from the Perific cloud at 10 minutes past every
+  hour, once Perific has closed the previous hour (see [Energy history](#energy-history)).
+- **The device list** is checked every hour (see [Devices added or removed](#devices-added-or-removed)).
+
+All requests go through one rate limiter, at most four per second.
+
+## Known limitations
+
+- **Cloud only.** The devices have no local API: they send encrypted data to
+  Perific's servers only, so the integration needs the Perific cloud and an
+  internet connection. For local meter data, use a P1/HAN reader on the
+  electricity meter.
+- **10-second resolution.** Live values update every 10 seconds, not faster.
+- **First-generation devices without a meter counter** estimate energy from
+  current × voltage, which reads high; calibrate them against your meter
+  (see [Calibrating first-generation devices](#calibrating-first-generation-devices)).
+- **History depends on Perific.** The energy history is as complete as what the
+  Perific cloud returns; hours it does not have are skipped.
+- **Read-only.** The integration does not change device settings (load balancing
+  limits, phases); use the Perific app for that.
+- **Unofficial.** It uses the same API as the Perific web app, which is not
+  documented and could change.
 
 ## Energy dashboard
 

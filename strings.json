@@ -18,13 +18,20 @@
           "username": "Username"
         },
         "title": "Sign in to Perific",
-        "description": "Use the account you sign in to the Perific app with."
+        "description": "Use the account you sign in to the Perific app with.",
+        "data_description": {
+          "username": "The e-mail address you sign in to the Perific app with.",
+          "password": "Your Perific account password."
+        }
       },
       "reauth_confirm": {
         "title": "Sign in to Perific again",
         "description": "Perific no longer accepts the password for {username}. Enter the current password.",
         "data": {
           "password": "Password"
+        },
+        "data_description": {
+          "password": "The current password of your Perific account."
         }
       },
       "reconfigure": {
@@ -33,6 +40,10 @@
         "data": {
           "username": "Username",
           "password": "Password"
+        },
+        "data_description": {
+          "username": "Your Perific account's e-mail address. Only how it is written can change; another account needs its own entry.",
+          "password": "The current password of your Perific account."
         }
       }
     }
@@ -131,6 +142,9 @@
         "description": "Choose the device to calibrate.",
         "data": {
           "device": "Device"
+        },
+        "data_description": {
+          "device": "The first-generation device to calibrate."
         }
       },
       "calibrate": {
@@ -140,6 +154,11 @@
           "apply_from": "Apply from",
           "scale": "Scale",
           "offset": "Offset (kWh per hour)"
+        },
+        "data_description": {
+          "apply_from": "The calibration applies to hours from this date. Today leaves the history as it is; an earlier date recalculates it from then.",
+          "scale": "Multiplies the estimated energy of each hour.",
+          "offset": "Subtracted from each hour after scaling, in kWh."
         }
       },
       "menu": {
@@ -154,6 +173,9 @@
         "description": "Hours of a removed calibration are recalculated with the one before it.",
         "data": {
           "periods": "Calibrations to remove"
+        },
+        "data_description": {
+          "periods": "Their hours are recalculated with the calibration before them."
         }
       }
     },
