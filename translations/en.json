@@ -2,7 +2,9 @@
   "config": {
     "abort": {
       "already_configured": "This Perific account is already set up",
-      "reauth_successful": "Signed in again"
+      "reauth_successful": "Signed in again",
+      "reconfigure_successful": "Perific has been reconfigured",
+      "wrong_account": "That is a different Perific account. Add it as a new entry instead."
     },
     "error": {
       "cannot_connect": "Failed to connect",
@@ -22,6 +24,14 @@
         "title": "Sign in to Perific again",
         "description": "Perific no longer accepts the password for {username}. Enter the current password.",
         "data": {
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Perific",
+        "description": "Update the password, or how your account's e-mail is written. To use a different Perific account, add a new entry.",
+        "data": {
+          "username": "Username",
           "password": "Password"
         }
       }

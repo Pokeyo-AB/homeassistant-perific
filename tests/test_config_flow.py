@@ -410,3 +410,51 @@ def test_every_exception_key_is_translated():
         exceptions = json.load(f)["exceptions"]
     for key in ("auth_failed", "cannot_connect", "cloud_unavailable", "devices_unavailable"):
         assert exceptions[key]["message"], key
+
+
+# --- reconfigure ---
+
+def _loaded_entry(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "old"})
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_reconfigure_updates_credentials(hass):
+    entry = _loaded_entry(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["step_id"] == "reconfigure"
+    with patch(LOGIN, return_value=None), patch(
+        "custom_components.perific.async_setup_entry", return_value=True
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_USERNAME: "Me@Example.se", CONF_PASSWORD: "new"}
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data == {CONF_USERNAME: "Me@Example.se", CONF_PASSWORD: "new"}
+
+
+async def test_reconfigure_to_another_account_is_refused(hass):
+    entry = _loaded_entry(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    with patch(LOGIN, return_value=None):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_USERNAME: "someone@else.se", CONF_PASSWORD: "pw"}
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert entry.data[CONF_PASSWORD] == "old"
+
+
+async def test_reconfigure_wrong_password_shows_error(hass):
+    from custom_components.perific.hub import InvalidAuth
+
+    entry = _loaded_entry(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    with patch(LOGIN, side_effect=InvalidAuth("x")):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_USERNAME: "me@example.se", CONF_PASSWORD: "bad"}
+        )
+    assert result["errors"] == {"base": "invalid_auth"}
