@@ -11,6 +11,10 @@ ATTR_CURRENT_L1 = "current_l1"
 ATTR_CURRENT_L2 = "current_l2"
 ATTR_CURRENT_L3 = "current_l3"
 
+ATTR_MINUTE_CURRENT_L1 = "minute_current_l1"
+ATTR_MINUTE_CURRENT_L2 = "minute_current_l2"
+ATTR_MINUTE_CURRENT_L3 = "minute_current_l3"
+
 ATTR_POWER_L1 = "power_l1"
 ATTR_POWER_L2 = "power_l2"
 ATTR_POWER_L3 = "power_l3"
