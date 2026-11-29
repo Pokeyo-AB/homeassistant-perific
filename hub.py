@@ -4,6 +4,15 @@ from .perific.client import AuthenticationError
 
 _LOGGER = logging.getLogger(__name__)
 
+
+class InvalidAuth(Exception):
+    """Perific rejected the username or password."""
+
+
+class CannotConnect(Exception):
+    """The Perific cloud could not be reached or answered with an error."""
+
+
 class Hub:
 
     def __init__(self, host: str, session=None) -> None:
@@ -15,19 +24,27 @@ class Hub:
         self.password: str = None
         
 
-    async def authenticate(self, username: str, password: str) -> bool:
-        """Test if we can authenticate with the host."""
+    async def async_login(self, username: str, password: str) -> None:
+        """Log in; raises InvalidAuth (wrong credentials) or CannotConnect."""
         try:
-            self.token = await self.client.authenticate(username, password)
-            if not self.token:
-                _LOGGER.error("Authentication failed")
-                return False
-        except Exception as e:
-            _LOGGER.error("Error during authentication: %s", e)
-            return False
+            token = await self.client.authenticate(username, password)
+        except AuthenticationError as err:
+            raise InvalidAuth(str(err)) from err
+        except Exception as err:  # noqa: BLE001 - network errors, 5xx, bad payload
+            raise CannotConnect(str(err)) from err
+        if not token:
+            raise CannotConnect("No token in the login response")
+        self.token = token
         self.username = username
         self.password = password
-        _LOGGER.info("Authentication successful for user: %s", username)
+
+    async def authenticate(self, username: str, password: str) -> bool:
+        """Log in again (token expired); False instead of raising."""
+        try:
+            await self.async_login(username, password)
+        except (InvalidAuth, CannotConnect) as err:
+            _LOGGER.error("Perific login failed: %s", err)
+            return False
         return True
     
     async def fetch_devices(self) -> list[Item]:

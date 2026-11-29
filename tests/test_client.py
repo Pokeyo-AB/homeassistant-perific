@@ -64,17 +64,17 @@ async def test_authenticate_invalid_response():
  #unauthorized
 @pytest.mark.asyncio
 async def test_authenticate_unauthorized():
-    """Should raise Exception when API returns 401 Unauthorized."""
+    """A 401 on login is a rejected username/password: AuthenticationError."""
     client = Client("https://api.enegic.com")
 
     with patch("aiohttp.ClientSession.put") as mock_put:
         mock_put.return_value.__aenter__.return_value.status = 401
         mock_put.return_value.__aenter__.return_value.text = AsyncMock(return_value="Unauthorized")
 
-        with pytest.raises(Exception) as exc:
+        with pytest.raises(AuthenticationError) as exc:
             await client.authenticate("user", "wrongpass")
 
-        assert "Authentication failed" in str(exc.value)
+        assert "Login rejected: 401" in str(exc.value)
 # ============================================================
 # Tests for getAccountOverview() method
 # ============================================================

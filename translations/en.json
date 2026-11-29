@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Device is already configured"
+      "already_configured": "This Perific account is already set up",
+      "reauth_successful": "Signed in again"
     },
     "error": {
       "cannot_connect": "Failed to connect",
@@ -11,9 +12,17 @@
     "step": {
       "user": {
         "data": {
-          "host": "Host",
           "password": "Password",
           "username": "Username"
+        },
+        "title": "Sign in to Perific",
+        "description": "Use the account you sign in to the Perific app with."
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Perific again",
+        "description": "Perific no longer accepts the password for {username}. Enter the current password.",
+        "data": {
+          "password": "Password"
         }
       }
     }

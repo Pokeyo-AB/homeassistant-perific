@@ -7,6 +7,7 @@ custom_components/perific), so it is loaded under the name
 import importlib.util
 import os
 import sys
+import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -22,3 +23,13 @@ if "perific_integration" not in sys.modules:
     module = importlib.util.module_from_spec(spec)
     sys.modules["perific_integration"] = module
     spec.loader.exec_module(module)
+
+
+# Home Assistant's test harness loads custom integrations from a
+# `custom_components` package. Expose the repository root as
+# custom_components/perific in a temporary folder.
+_HA_ROOT = tempfile.mkdtemp(prefix="perific-ha-")
+os.makedirs(os.path.join(_HA_ROOT, "custom_components"))
+open(os.path.join(_HA_ROOT, "custom_components", "__init__.py"), "w").close()
+os.symlink(ROOT, os.path.join(_HA_ROOT, "custom_components", "perific"))
+sys.path.insert(0, _HA_ROOT)

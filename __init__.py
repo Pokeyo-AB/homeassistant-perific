@@ -8,11 +8,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.core import callback
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
-from .hub import Hub
+from .hub import CannotConnect, Hub, InvalidAuth
 from .coordinator import PerificCoordinator
 from .const import API_URL
 from .energy_statistics import EnergyStatisticsImporter
@@ -30,13 +30,22 @@ type HubConfigEntry = ConfigEntry[PerificCoordinator]  # noqa: F821
 async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
     """Set up Perific from a config entry."""
 
+    if entry.unique_id is None:
+        # Entries from before 1.6 have no unique id; the account identifies them.
+        hass.config_entries.async_update_entry(
+            entry, unique_id=entry.data["username"].strip().lower()
+        )
+
     try:
         hub = Hub(API_URL, async_get_clientsession(hass))
-        logged_in = await hub.authenticate(entry.data["username"], entry.data["password"])
-        if not logged_in:
-            _LOGGER.error("Authentication failed for user: %s", entry.data["username"])
-            return False
-    
+        try:
+            await hub.async_login(entry.data["username"], entry.data["password"])
+        except InvalidAuth as err:
+            # Home Assistant starts the re-authentication flow.
+            raise ConfigEntryAuthFailed("Perific rejected the username or password") from err
+        except CannotConnect as err:
+            raise ConfigEntryNotReady(f"Perific cloud unreachable: {err}") from err
+
         entry.runtime_data = PerificCoordinator(hass, hub)
         await entry.runtime_data.async_config_entry_first_refresh()
 
@@ -45,8 +54,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
         start_energy_statistics(hass, entry, hub, entry.runtime_data.devices)
 
         return True
-    except ConfigEntryNotReady:
-        # Perific cloud unreachable at startup: let Home Assistant retry.
+    except (ConfigEntryAuthFailed, ConfigEntryNotReady):
+        # Wrong password: re-authentication; cloud unreachable: retry later.
         raise
     except Exception as e:
         _LOGGER.exception("Unexpected error during setup: %s", e)
