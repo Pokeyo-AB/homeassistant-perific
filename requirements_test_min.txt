@@ -1,0 +1,4 @@
+# Test dependencies for the oldest supported Home Assistant (hacs.json):
+# 0.13.235 -> Home Assistant 2025.4.3.
+pytest-homeassistant-custom-component==0.13.235
+pydantic>=2.10.0

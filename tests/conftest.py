@@ -33,3 +33,20 @@ os.makedirs(os.path.join(_HA_ROOT, "custom_components"))
 open(os.path.join(_HA_ROOT, "custom_components", "__init__.py"), "w").close()
 os.symlink(ROOT, os.path.join(_HA_ROOT, "custom_components", "perific"))
 sys.path.insert(0, _HA_ROOT)
+
+
+import asyncio  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _keep_an_event_loop():
+    """Plain tests use asyncio.run(), which leaves no current event loop;
+    newer pytest-asyncio / Home Assistant fixtures expect one."""
+    yield
+    policy = asyncio.get_event_loop_policy()
+    try:
+        policy.get_event_loop()
+    except RuntimeError:
+        policy.set_event_loop(policy.new_event_loop())

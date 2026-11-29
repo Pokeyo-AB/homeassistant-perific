@@ -1,4 +1,4 @@
-venv
+venv*
 *.pyc
 # Local planning notes (superpowers specs/plans) stay out of this public repo
 docs/superpowers/

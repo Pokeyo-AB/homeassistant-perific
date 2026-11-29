@@ -1,8 +1,6 @@
-# Test dependencies. homeassistant is pinned to the oldest supported release
-# (hacs.json "homeassistant"), so tests catch use of newer APIs.
-homeassistant==2025.4.3
-pytest==9.2.0
-pytest-asyncio==1.5.0
-# Runtime requirements from manifest.json ("pydantic>=2.10.0"); not a
-# dependency of homeassistant itself.
-pydantic==2.11.3
+# Test dependencies, newest Home Assistant the test harness supports.
+# pytest-homeassistant-custom-component pins homeassistant, pytest and
+# pytest-asyncio to matching versions (0.13.316 -> Home Assistant 2026.2.3).
+pytest-homeassistant-custom-component==0.13.316
+# Runtime requirement from manifest.json; not pulled in by homeassistant.
+pydantic>=2.10.0

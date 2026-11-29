@@ -10,16 +10,25 @@ permissions:
 
 jobs:
   pytest:
+    name: pytest (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: newest Home Assistant
+            requirements: requirements_test.txt
+          - name: oldest supported Home Assistant
+            requirements: requirements_test_min.txt
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: requirements_test.txt
+          cache-dependency-path: ${{ matrix.requirements }}
       - name: Install test dependencies
-        run: pip install -r requirements_test.txt
+        run: pip install -r ${{ matrix.requirements }}
       - name: Run tests
         working-directory: tests
         run: python -m pytest -q
