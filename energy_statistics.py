@@ -284,9 +284,12 @@ def em1_hour_kwh(
         l4 = capped(_em1_phase_kwh(data, 3, voltage))
         return None if l4 is None else l4 * l4_factor
 
-    phases = [capped(_em1_phase_kwh(data, c, voltage)) for c in range(3)]
+    phases = [_em1_phase_kwh(data, c, voltage) for c in range(3)]
     present = [p for p in phases if p is not None]
     raw_total = sum(present) if present else None
+    if raw_total is not None and raw_total > MAX_HOUR_KWH:
+        # A garbage hour: drop it whole rather than one phase of it.
+        phases, raw_total = [None, None, None], None
     if kind_key == "import":
         # A zero/empty optical counter means no optical sensor reading.
         eye_max = (data.eyeemax or [None])[0]
@@ -429,7 +432,14 @@ class EnergyStatisticsImporter:
         starts: list[datetime] = []
         # The running hour is never imported, so the next run fetches it again.
         complete_until = now.replace(minute=0, second=0, microsecond=0)
-        rebuilt = em1_args is not None and self._rebuild_if_changed(device, kinds, em1_args, scanned)
+        # A changed EM1 calculation rebuilds the history, but the old rows are
+        # only cleared once Perific has answered (see the fetch loop).
+        pending_rebuild = (
+            self._rebuild_if_changed(device, kinds, em1_args, scanned)
+            if em1_args is not None
+            else None
+        )
+        rebuilt = pending_rebuild is not None
         for kind in kinds:
             sid = statistic_id(kind.key, device.id)
             last = None if rebuilt else await self._get_last(sid)
@@ -465,10 +475,15 @@ class EnergyStatisticsImporter:
                         device.name, chunk_start, err,
                     )
                     return
+                if pending_rebuild is not None:
+                    self._finish_rebuild(device, *pending_rebuild)
+                    pending_rebuild = None
                 for kind in kinds:
                     if self._add_kind(device, kind, state, points, tz, chunk_start, now):
                         self._has_rows.add(statistic_id(kind.key, device.id))
                 chunk_start = chunk_end
+            if pending_rebuild is not None:  # nothing to fetch: just clear
+                self._finish_rebuild(device, *pending_rebuild)
         finally:
             # Keep the mark a day behind, so data Perific delivers late for the
             # newest hours is still picked up by the next runs.
@@ -516,25 +531,28 @@ class EnergyStatisticsImporter:
         return {"voltage": voltage, "l4_factor": l4_factor,
                 "has_production": has_production, "calibration": calibration}
 
-    def _rebuild_if_changed(self, device, kinds, em1_args, scanned) -> bool:
-        """Clear a device's EM1 statistics when their calculation changed.
+    def _rebuild_if_changed(self, device, kinds, em1_args, scanned):
+        """Plan a rebuild of a device's EM1 statistics if their calculation changed.
 
         A new method version (e.g. upgrading from 1.5, which could import
         phantom export) or a new calibration means the stored history no
-        longer matches; it is cleared and imported again from the start.
+        longer matches; it is imported again from the start. Returns
+        (statistic ids, signature) to clear once Perific answers, or None.
         """
         signature = f"v{EM1_METHOD_VERSION}:{sorted(em1_args.items())}"
-        key = str(device.id)
-        if self._em1_signature.get(key) == signature:
-            return False
+        if self._em1_signature.get(str(device.id)) == signature:
+            return None
         sids = [statistic_id(kind.key, device.id) for kind in kinds]
-        self._clear(sids)
         for kind, sid in zip(kinds, sids):
             scanned.pop(_mark_key(kind, device.id), None)
             self._has_rows.discard(sid)
-        self._em1_signature[key] = signature
+        return sids, signature
+
+    def _finish_rebuild(self, device, sids: list[str], signature: str) -> None:
+        """Clear the old rows (the recorder runs this before the new ones)."""
+        self._clear(sids)
+        self._em1_signature[str(device.id)] = signature
         _LOGGER.info("Rebuilding the energy history of %s (calculation changed)", device.name)
-        return True
 
     def _recorder_clear(self, statistic_ids: list[str]) -> None:
         from homeassistant.components.recorder import get_instance

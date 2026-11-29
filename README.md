@@ -98,6 +98,9 @@ into long-term statistics, back to the day the device was set up:
   a production channel. Hours above 50 kWh are treated as bad data and skipped.
   Current × voltage ignores the power factor, so it reads high, especially at low
   load: calibrate it (below) before using it for costs.
+- You can also pick *energy import* as the Energy dashboard's grid source to see the
+  full history there. Home Assistant then cannot calculate cost from a price sensor
+  (imported statistics need a cost statistic), so you get kWh without cost.
 
 ### Calibrating first-generation devices
 
@@ -108,12 +111,17 @@ services → Perific → Configure** and set, per device:
 calibrated kWh per hour = **scale** × estimate − **offset**
 
 For example, one user's fit was scale 1.077 and offset 0.677 kWh per hour, which
-landed within 1 % of the meter. The phases L1–L3 are scaled in proportion, and the
-optical sensor's energy (real) is not changed. Saving rebuilds the device's energy
-history with the new values.
-- You can also pick *energy import* as the Energy dashboard's grid source to see the
-  full history there. Home Assistant then cannot calculate cost from a price sensor
-  (imported statistics need a cost statistic), so you get kWh without cost.
+landed within 1 % of the meter. The phases L1–L3 are scaled in proportion. Saving
+rebuilds the device's energy history with the new values. Devices with an optical
+sensor measure the meter's real energy and are not offered calibration.
+
+Keep in mind:
+- With an offset, hours whose estimate is below offset ÷ scale import as 0 kWh,
+  so a small night-time base load can disappear; check the fit against your
+  meter at low load too.
+- Since 1.6.0 a device without a production channel has no *energy export*
+  statistic any more (1.5.x could import bogus export there). If you added it to
+  the Energy dashboard, remove it there.
 
 ## Removal
 

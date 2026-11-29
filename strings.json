@@ -133,7 +133,8 @@
       }
     },
     "abort": {
-      "no_calibration": "Your Perific devices report the meter's own energy counter, so there is nothing to calibrate."
+      "no_calibration": "None of your Perific devices needs calibrating: they report the meter's own energy (meter counter or optical sensor).",
+      "not_loaded": "Perific is not running right now. Check that it is set up and loaded, then try again."
     }
   }
 }

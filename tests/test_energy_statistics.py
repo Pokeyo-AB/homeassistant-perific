@@ -719,3 +719,28 @@ def test_em1_statistics_rebuilt_when_method_or_calibration_changes():
     first = min(r["start"] for m, rows in added3 if m["statistic_id"] == "perific:energy_import_1"
                 for r in rows)
     assert first == datetime(2026, 11, 1, 9, tzinfo=UTC)
+
+
+# --- rebuild only after a successful fetch; whole-hour cap ---
+
+def test_rebuild_does_not_clear_when_perific_is_down():
+    store = FakeStore()
+    now = datetime(2026, 11, 20, 15, 30, tzinfo=UTC)
+    imp, _, cleared = _em1_importer(store)
+
+    async def down(*args):
+        raise RuntimeError("perific down")
+
+    imp._hub.get_phase_data = down
+    asyncio.run(imp.async_run(now))
+    assert cleared == []  # history kept while nothing could be fetched
+    imp2, _, cleared2 = _em1_importer(store)
+    asyncio.run(imp2.async_run(now))
+    assert len(cleared2) == 1  # retried, and cleared once fetching works
+
+
+def test_em1_garbage_hour_is_dropped_as_a_whole():
+    # 3 x 45 kWh: each phase under 50 kWh, the hour far above it.
+    d = _data(iavg=[195.0, 195.0, 195.0], uavg=[230, 230, 230])
+    assert em1_hour_kwh(d, "import") is None
+    assert em1_hour_kwh(d, "import_l1") is None

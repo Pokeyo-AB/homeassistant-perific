@@ -123,13 +123,20 @@ class PerificOptionsFlow(OptionsFlow):
         self._device_id: str | None = None
 
     def _devices(self) -> list:
+        """First-generation devices whose energy is estimated from current.
+
+        Optical-sensor devices are left out: their energy is the meter's own.
+        """
         coordinator = getattr(self.config_entry, "runtime_data", None)
         return [
             d for d in (getattr(coordinator, "devices", None) or [])
             if getattr(d, "item_sub_type", None) in LEGACY_SUB_TYPES
+            and d.item_sub_type != "OpticalSensor"
         ]
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if getattr(getattr(self.config_entry, "runtime_data", None), "devices", None) is None:
+            return self.async_abort(reason="not_loaded")
         devices = self._devices()
         if not devices:
             return self.async_abort(reason="no_calibration")
@@ -159,7 +166,9 @@ class PerificOptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 data={**self.config_entry.options, "calibration": calibration}
             )
-        device = next(d for d in self._devices() if str(d.id) == self._device_id)
+        device = next((d for d in self._devices() if str(d.id) == self._device_id), None)
+        if device is None:
+            return self.async_abort(reason="not_loaded")
         current = calibration.get(self._device_id) or {}
         return self.async_show_form(
             step_id="calibrate",

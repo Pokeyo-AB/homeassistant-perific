@@ -278,3 +278,40 @@ async def test_no_calibration_for_meter_counter_devices(hass):
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_calibration"
+
+
+async def test_no_calibration_for_optical_sensor_devices(hass):
+    from custom_components.perific.coordinator import Device
+
+    entry = _entry_with_devices(hass, [Device(id=8, name="Optisk", type="Phase",
+                                              item_sub_type="OpticalSensor")])
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_calibration"
+
+
+async def test_options_flow_when_not_loaded(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_loaded"
+
+
+async def test_only_option_changes_reload_the_entry(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    with patch(LOGIN, return_value=None), patch(
+        "custom_components.perific.hub.Hub.fetch_devices", return_value=[]
+    ), patch("custom_components.perific.hub.Hub.get_sensor_data", return_value=[]):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    with patch.object(hass.config_entries, "async_reload") as reload:
+        hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_PASSWORD: "new"})
+        await hass.async_block_till_done()
+        assert reload.call_count == 0  # e.g. re-authentication: it reloads by itself
+        hass.config_entries.async_update_entry(entry, options={"calibration": {"1": {"scale": 1.1, "offset": 0.0}}})
+        await hass.async_block_till_done()
+        assert reload.call_count == 1

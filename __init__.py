@@ -55,6 +55,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
 
         start_energy_statistics(hass, entry, hub, entry.runtime_data.devices)
         # New calibration: reload, so the energy history is rebuilt with it.
+        # Only option changes count; e.g. re-authentication reloads by itself.
+        loaded_options = dict(entry.options)
+
+        async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+            if dict(entry.options) != loaded_options:
+                await hass.config_entries.async_reload(entry.entry_id)
+
         entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
         return True
@@ -64,10 +71,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
     except Exception as e:
         _LOGGER.exception("Unexpected error during setup: %s", e)
         return False
-
-
-async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)
 
 
 def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImporter:
