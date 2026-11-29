@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -15,6 +15,9 @@ from homeassistant.util import dt as dt_util
 
 from .coordinator import PerificCoordinator
 from .entity import PerificEntity, newest_packet
+
+if TYPE_CHECKING:
+    from . import HubConfigEntry
 
 # All entities read the shared coordinator, so updates need no throttling.
 PARALLEL_UPDATES = 0
@@ -36,7 +39,7 @@ def is_recent(ts_ms: int | None, now: datetime, max_age: timedelta = MAX_AGE) ->
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: HubConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: PerificCoordinator = config_entry.runtime_data

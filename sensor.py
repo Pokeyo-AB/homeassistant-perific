@@ -1,6 +1,9 @@
 """Platform for sensor integration."""
 
+from __future__ import annotations
+
 import logging
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -23,7 +26,6 @@ from homeassistant.const import (
     UnitOfEnergy
 )
 
-from homeassistant.config_entries import ConfigEntry
 
 from .const import (
     ATTR_POWER_L1,
@@ -53,12 +55,16 @@ from .const import (
     ATTR_WIFI_SIGNAL,
     ATTR_FIRMWARE,
 )
-from .coordinator import PerificCoordinator
+from .coordinator import Device, PerificCoordinator
 from collections.abc import Callable
 from dataclasses import dataclass
-from .perific import ItemPacket
+from .perific import ItemPacket, LatestPackets
+from .perific.client import ItemPacketData
 
 from .entity import PerificEntity, newest_packet
+
+if TYPE_CHECKING:
+    from . import HubConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,7 +73,7 @@ PARALLEL_UPDATES = 0
 
 @dataclass(frozen=True, kw_only=True)
 class PerificSensorEntityDescription(SensorEntityDescription):
-    value_func: Callable[[ItemPacket], float | None]
+    value_func: Callable[[ItemPacket], float | str | None]
     # Which latest packet the value comes from: "real_time" or "minute".
     packet: str = "real_time"
 
@@ -75,13 +81,13 @@ class PerificSensorEntityDescription(SensorEntityDescription):
 MINUTE_CURRENT_KEYS = {ATTR_MINUTE_CURRENT_L1, ATTR_MINUTE_CURRENT_L2, ATTR_MINUTE_CURRENT_L3}
 
 
-def _reports_energy_counter(packets) -> bool:
+def _reports_energy_counter(packets: LatestPackets | None) -> bool:
     """True if the device's minute packet carries the meter's kWh counter."""
     minute = getattr(packets, "phase_minute", None) if packets else None
     return bool(minute and minute.data.hwi)
 
 
-def safe_get(data, attr, index):
+def safe_get(data: ItemPacketData, attr: str, index: int) -> Any:
     """Return data.attr[index], or the whole value when index is -1.
 
     Missing fields give None. Real zeros are kept: an energy counter at 0.0
@@ -99,13 +105,15 @@ def safe_get(data, attr, index):
         return None
     return None
 
-def get_current(data, idx):
-    v = safe_get(data.data, "hiavg", idx)
-    return v if v is not None else safe_get(data.data, "iavg", idx)
+def get_current(data: ItemPacket, idx: int) -> float | None:
+    v: float | None = safe_get(data.data, "hiavg", idx)
+    result: float | None = v if v is not None else safe_get(data.data, "iavg", idx)
+    return result
 
-def get_voltage(data, idx):
-    v = safe_get(data.data, "huavg", idx)
-    return v if v is not None else safe_get(data.data, "uavg", idx)
+def get_voltage(data: ItemPacket, idx: int) -> float | None:
+    v: float | None = safe_get(data.data, "huavg", idx)
+    result: float | None = v if v is not None else safe_get(data.data, "uavg", idx)
+    return result
 
 
 SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
@@ -376,7 +384,7 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
     ),
 )
 
-def _sensor_keys(device) -> list[str]:
+def _sensor_keys(device: Device) -> list[str]:
     """The sensors a device gets (Phase devices only for now)."""
     sensors: list[str] = []
     if device.type == "Phase":
@@ -413,7 +421,7 @@ def _sensor_keys(device) -> list[str]:
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: HubConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Add sensors, also for devices added to the Perific account later."""
@@ -452,7 +460,7 @@ class PerificSensor(PerificEntity, SensorEntity):
             self._attr_entity_registry_enabled_default = False
        
     @property 
-    def native_value(self) -> float | None:
+    def native_value(self) -> float | str | None:
         """Return the state of the sensor."""
         key = self.entity_description.key
         # Device metadata-based sensors

@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 from datetime import timedelta
 import time
 import json
 import logging
+from typing import Any
 from pydantic import BaseModel
 
 from homeassistant.core import HomeAssistant
@@ -14,7 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 from .const import DOMAIN
 from .hub import Hub, InvalidAuth
 from .perific.client import AuthenticationError
-from .perific import LatestItemPackets, LatestPackets
+from .perific import Item, LatestItemPackets, LatestPackets
 
 
 # How long a failing Perific cloud may go before entities become unavailable.
@@ -34,10 +37,10 @@ class Device(BaseModel):
     item_sub_type: str|None = None
     item_category: str|None = None
     system_name: str|None = None
-    user_settings: dict|None = None
+    user_settings: dict[str, Any]|None = None
 
 
-def _settings_dict(value) -> dict | None:
+def _settings_dict(value: Any) -> dict[str, Any] | None:
     """UserSettings arrive as a dict or as a JSON string."""
     if isinstance(value, str):
         try:
@@ -47,7 +50,7 @@ def _settings_dict(value) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def device_from_item(item) -> Device:
+def device_from_item(item: Item) -> Device:
     """Device model from an account-overview item."""
     return Device(
         id=item.id,

@@ -1,7 +1,11 @@
+from __future__ import annotations
+
 import asyncio
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any, Optional, List
+from types import TracebackType
+from typing import Any, Literal, Optional, List
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -87,14 +91,19 @@ class RateLimiter:
     of hitting the Perific API back to back.
     """
 
-    def __init__(self, interval: float, monotonic=time.monotonic, sleep=asyncio.sleep):
+    def __init__(
+        self,
+        interval: float,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
         self._interval = interval
         self._monotonic = monotonic
         self._sleep = sleep
         self._lock = asyncio.Lock()
         self._last_start: float | None = None
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> RateLimiter:
         async with self._lock:
             if self._last_start is not None:
                 wait = self._interval - (self._monotonic() - self._last_start)
@@ -103,8 +112,18 @@ class RateLimiter:
             self._last_start = self._monotonic()
         return self
 
-    async def __aexit__(self, *exc) -> bool:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> Literal[False]:
         return False
+
+
+def _timeout(seconds: int) -> Any:
+    """aiohttp takes a plain number of seconds; its stubs only list ClientTimeout."""
+    return seconds
 
 
 # Minimum time between the start of two calls to the Perific API.
@@ -118,7 +137,7 @@ class Client:
         host: str,
         session: aiohttp.ClientSession | None = None,
         rate_limiter: RateLimiter | None = None,
-    ):
+    ) -> None:
         """`session`: a shared session (Home Assistant's); it is never closed here.
 
         Without one, each request opens and closes its own session.
@@ -128,7 +147,7 @@ class Client:
         self._rate_limiter = rate_limiter or RateLimiter(API_CALL_INTERVAL)
 
     @asynccontextmanager
-    async def _session(self):
+    async def _session(self) -> AsyncIterator[aiohttp.ClientSession]:
         if self._shared_session is not None:
             yield self._shared_session
         else:
@@ -136,9 +155,9 @@ class Client:
                 yield session
 
     @staticmethod
-    async def _body(response) -> str:
+    async def _body(response: aiohttp.ClientResponse) -> str:
         try:
-            return (await response.text())[:500]
+            return str((await response.text())[:500])
         except Exception:  # noqa: BLE001 - only used for error messages
             return ""
         
@@ -157,7 +176,7 @@ class Client:
                 url,
                 json={"username": username, "password": password},
                 headers={"Content-Type": "application/json"},
-                timeout=10,
+                timeout=_timeout(10),
             ) as response:
                 if response.status == 200:
                     data = await response.json()
@@ -185,7 +204,7 @@ class Client:
         }
         
         async with self._rate_limiter, self._session() as session:
-            async with session.put(url, headers=headers, timeout=10) as response:
+            async with session.put(url, headers=headers, timeout=_timeout(10)) as response:
                 if response.status == 200:
                     data = await response.json()
                     latest_packets = [LatestItemPackets(**item) for item in data]
@@ -206,7 +225,7 @@ class Client:
         }
         
         async with self._rate_limiter, self._session() as session:
-            async with session.get(url, headers=headers, timeout=10) as response:
+            async with session.get(url, headers=headers, timeout=_timeout(10)) as response:
                 if response.status == 200:
                     data = await response.json()
                     account_overview = AccountOverviewResponse(**data)
@@ -244,7 +263,7 @@ class Client:
             "TimeZone": time_zone,
         }
         async with self._rate_limiter, self._session() as session:
-            async with session.put(url, headers=headers, json=body, timeout=30) as response:
+            async with session.put(url, headers=headers, json=body, timeout=_timeout(30)) as response:
                 if response.status == 200:
                     groups = await response.json()
                     return [
