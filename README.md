@@ -2,6 +2,18 @@
 
 ## Installation Instructions
 
+### HACS / Marketplace (recommended)
+
+Add `https://github.com/Pokeyo-AB/homeassistant-perific` as a custom repository
+(category: Integration) in HACS, or in Settings → Marketplace → Add from link on
+Home Assistant 2026.11+. Install **Perific Meter** and restart Home Assistant.
+
+If you installed it earlier with `git clone`, delete
+`/config/custom_components/homeassistant-perific` first: both copies register the
+`perific` domain and conflict.
+
+### Manual install
+
 ### 1. Download the Integration
 
 Open a terminal on your Home Assistant server and run:

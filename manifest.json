@@ -1,16 +1,22 @@
 {
   "domain": "perific",
-  "version": "0.0.1",
+  "version": "1.1.0",
   "name": "Perific Meter",
-  "codeowners": ["@pokeyo-ab"],
+  "codeowners": [
+    "@pokeyo-ab"
+  ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "",
+  "documentation": "https://github.com/Pokeyo-AB/homeassistant-perific",
   "homekit": {},
   "iot_class": "cloud_polling",
   "quality_scale": "bronze",
-  "requirements": ["aiohttp>=3.11.0", "pydantic>=2.10.0"],
+  "requirements": [
+    "aiohttp>=3.11.0",
+    "pydantic>=2.10.0"
+  ],
   "ssdp": [],
   "zeroconf": [],
-  "diagnostic": true
+  "diagnostic": true,
+  "issue_tracker": "https://github.com/Pokeyo-AB/homeassistant-perific/issues"
 }
