@@ -35,3 +35,23 @@ jobs:
           category: integration
           # The icon ships in brand/ (Home Assistant 2026.3+), not in home-assistant/brands.
           ignore: brands
+
+  mypy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install -r requirements_test.txt mypy
+      - name: Lay the integration out as custom_components/perific
+        run: |
+          mkdir -p custom_components/perific
+          git ls-files | grep -v -E '^(tests/|\.github/|requirements_test|hacs\.json$|README|LICENSE$|\.gitignore$)' \
+            | while read -r f; do
+                mkdir -p "custom_components/perific/$(dirname "$f")"
+                cp "$f" "custom_components/perific/$f"
+              done
+      - name: mypy --strict
+        run: mypy --strict --follow-imports=silent --ignore-missing-imports custom_components/perific/*.py custom_components/perific/perific/*.py

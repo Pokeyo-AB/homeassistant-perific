@@ -8,11 +8,18 @@ import Home Assistant, so they can be tested on their own.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
+    from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.storage import Store
+
+    from .coordinator import Device
+    from .hub import Hub
     from .perific import PhaseDataPoint
+    from .perific.client import ItemPacketData
 
 HOUR = timedelta(hours=1)
 # A drop below this share of the previous reading is a counter reset (as HA's
@@ -53,11 +60,12 @@ def hourly_amounts(
     Unlike counters, 0 is a real value here (no draw on that phase).
     """
 
-    def value_of(data):
+    def value_of(data: ItemPacketData) -> float | None:
         values = getattr(data, field, None)
         if not values or len(values) <= index:
             return None
-        return values[index]
+        result: float | None = values[index]
+        return result
 
     return [
         (start, value)
@@ -66,7 +74,12 @@ def hourly_amounts(
     ]
 
 
-def _hourly_values(points, tz, window_start, value_of) -> list[tuple[datetime, float]]:
+def _hourly_values(
+    points: list[PhaseDataPoint],
+    tz: ZoneInfo,
+    window_start: datetime | None,
+    value_of: Callable[[ItemPacketData], float | None],
+) -> list[tuple[datetime, float]]:
     """Map Perific rows to (hour start in UTC, value), skipping missing values."""
     result: list[tuple[datetime, float]] = []
     seen: set[datetime] = set()
@@ -99,7 +112,7 @@ def build_rows(
     last_state: float | None,
     last_sum: float | None,
     now: datetime,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Turn counter readings into statistic rows with a running sum.
 
     Each reading is the counter at the end of its hour. The sum only grows:
@@ -109,7 +122,7 @@ def build_rows(
     Without history the first row is the baseline (sum 0). The running hour
     is never included.
     """
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     previous = last_state
     total = last_sum or 0.0
     for start, value in counter:
@@ -130,12 +143,12 @@ def build_amount_rows(
     amounts: list[tuple[datetime, float]],
     last_sum: float | None,
     now: datetime,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Statistic rows from per-hour amounts: the sum adds each hour's kWh.
 
     The running hour is never included.
     """
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     total = last_sum or 0.0
     for start, amount in amounts:
         if start + HOUR > now:
@@ -203,7 +216,7 @@ MAX_HOUR_KWH = 50.0
 EM1_METHOD_VERSION = 2
 
 
-def kinds_for(device) -> tuple[Kind, ...]:
+def kinds_for(device: Device) -> tuple[Kind, ...]:
     """The statistics a device gets, by model."""
     from .const import LEGACY_SUB_TYPES
 
@@ -212,31 +225,32 @@ def kinds_for(device) -> tuple[Kind, ...]:
     return KINDS
 
 
-def em1_settings(user_settings) -> tuple[float, float, bool]:
+def em1_settings(user_settings: Any) -> tuple[float, float, bool]:
     """(voltage, L4 multiply factor, has production) from a first-gen device's settings.
 
     As the Perific app reads them: phase.voltage (230 if unset), and, when the
     phase type includes "1P" (a production channel on L4), that node's
     multiply factor. Without "1P" the 4th channel is not production.
     """
-    def number(value):
+    def number(value: Any) -> float | None:
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
-        return value if ok else None
+        return cast("float", value) if ok else None
 
     phase = user_settings.get("phase") if isinstance(user_settings, dict) else None
     if not isinstance(phase, dict):
         return NOMINAL_VOLTAGE, 1, False
     voltage = number(phase.get("voltage")) or NOMINAL_VOLTAGE
-    l4_factor = 1
+    l4_factor: float = 1
     has_production = "1P" in str(phase.get("type") or "")
     if has_production:
-        nodes = phase.get("nodelist") if isinstance(phase.get("nodelist"), list) else []
+        nodelist = phase.get("nodelist")
+        nodes = nodelist if isinstance(nodelist, list) else []
         node = next((n for n in nodes if isinstance(n, dict) and n.get("type") == "1P"), None)
         l4_factor = number(node.get("multiplyfactor") if node else None) or 1
     return voltage, l4_factor, has_production
 
 
-def _em1_phase_kwh(data, channel: int, voltage: float = NOMINAL_VOLTAGE) -> float | None:
+def _em1_phase_kwh(data: ItemPacketData, channel: int, voltage: float = NOMINAL_VOLTAGE) -> float | None:
     """kWh in one hour on a channel: average current (A) x voltage / 1000.
 
     The measured voltage wins when the device reports one.
@@ -253,14 +267,14 @@ def _em1_phase_kwh(data, channel: int, voltage: float = NOMINAL_VOLTAGE) -> floa
     return currents[channel] * volt / 1000
 
 
-def _calibrate(raw: float, calibration) -> float:
+def _calibrate(raw: float, calibration: tuple[float, float]) -> float:
     """User calibration of an estimated hour: max(0, scale x raw - offset)."""
     scale, offset = calibration
     return max(0.0, scale * raw - offset)
 
 
 def em1_hour_kwh(
-    data,
+    data: ItemPacketData,
     kind_key: str,
     voltage: float = NOMINAL_VOLTAGE,
     l4_factor: float = 1,
@@ -275,7 +289,7 @@ def em1_hour_kwh(
     MAX_HOUR_KWH are garbage and give None.
     """
 
-    def capped(value):
+    def capped(value: float | None) -> float | None:
         return None if value is None or value > MAX_HOUR_KWH else value
 
     if kind_key == "export":
@@ -308,7 +322,7 @@ def em1_hour_kwh(
     return None
 
 
-LastRow = tuple[datetime, float, float] | None
+LastRow = tuple[datetime, float | None, float | None] | None
 
 
 def _mark_key(kind: Kind, item_id: int) -> str:
@@ -324,13 +338,13 @@ def statistic_id(kind: str, item_id: int) -> str:
     return f"perific:energy_{kind}_{item_id}"
 
 
-def _metadata(kind: Kind, device) -> dict:
+def _metadata(kind: Kind, device: Device) -> dict[str, Any]:
     from homeassistant.components.recorder.models import (
         StatisticMeanType,
         StatisticMetaData,
     )
 
-    metadata = {
+    metadata: dict[str, Any] = {
         "statistic_id": statistic_id(kind.key, device.id),
         "source": "perific",
         "name": f"Perific {device.name} energy {kind.label}",
@@ -349,14 +363,14 @@ class EnergyStatisticsImporter:
 
     def __init__(
         self,
-        hass,
-        hub,
-        devices: list,
+        hass: HomeAssistant,
+        hub: Hub,
+        devices: list[Device] | Callable[[], list[Device]],
         get_last: Callable[[str], Awaitable[LastRow]] | None = None,
-        add: Callable[[dict, list[dict]], None] | None = None,
+        add: Callable[[dict[str, Any], list[dict[str, Any]]], None] | None = None,
         chunk: timedelta = timedelta(days=7),
-        store=None,
-        calibration: dict | None = None,
+        store: Store[dict[str, Any]] | None = None,
+        calibration: dict[str, Any] | None = None,
         clear: Callable[[list[str]], None] | None = None,
     ) -> None:
         self._hass = hass
@@ -422,14 +436,14 @@ class EnergyStatisticsImporter:
                         "Perific energy import failed for %s; continuing next hour", device.name
                     )
 
-    async def _import_device(self, device, now: datetime) -> None:
+    async def _import_device(self, device: Device, now: datetime) -> None:
         tz = await self._time_zone(device)
         kinds = kinds_for(device)
         em1_args = self._em1_args(device) if kinds is KINDS_EM1 else None
         scanned = await self._load_scanned()
         first_hour = self._first_hour(device, tz, now)
         # kind key -> [last_start, last_state, last_sum]
-        state: dict[str, list] = {}
+        state: dict[str, list[Any]] = {}
         starts: list[datetime] = []
         # The running hour is never imported, so the next run fetches it again.
         complete_until = now.replace(minute=0, second=0, microsecond=0)
@@ -446,7 +460,7 @@ class EnergyStatisticsImporter:
             last = None if rebuilt else await self._get_last(sid)
             state[kind.key] = list(last) if last else [None, None, None]
             has_stored_rows = bool(last and last[0] is not None)
-            start = last[0] + HOUR if has_stored_rows else first_hour
+            start = last[0] + HOUR if last is not None and has_stored_rows else first_hour
             mark = scanned.get(_mark_key(kind, device.id))
             # The scan mark (kept a day behind) skips history that was already
             # scanned, so a statistic the device never reports or stopped
@@ -493,7 +507,16 @@ class EnergyStatisticsImporter:
                 scanned[_mark_key(kind, device.id)] = reached
             await self._save_scanned()
 
-    def _add_kind(self, device, kind: Kind, state, points, tz, chunk_start, now) -> bool:
+    def _add_kind(
+        self,
+        device: Device,
+        kind: Kind,
+        state: dict[str, list[Any]],
+        points: list[PhaseDataPoint],
+        tz: ZoneInfo,
+        chunk_start: datetime,
+        now: datetime,
+    ) -> bool:
         """Add this chunk's rows for one statistic; True if any were added."""
         last_start, last_state, last_sum = state[kind.key]
         is_counter = kind.index is None and kind.field != "em1"
@@ -523,7 +546,7 @@ class EnergyStatisticsImporter:
         state[kind.key] = [last["start"], last.get("state"), last["sum"]]
         return True
 
-    def _em1_args(self, device) -> dict:
+    def _em1_args(self, device: Device) -> dict[str, Any]:
         """Settings and calibration for em1_hour_kwh."""
         voltage, l4_factor, has_production = em1_settings(getattr(device, "user_settings", None))
         cal = self._calibration.get(str(device.id)) or {}
@@ -532,7 +555,13 @@ class EnergyStatisticsImporter:
         return {"voltage": voltage, "l4_factor": l4_factor,
                 "has_production": has_production, "calibration": calibration}
 
-    def _rebuild_if_changed(self, device, kinds, em1_args, scanned):
+    def _rebuild_if_changed(
+        self,
+        device: Device,
+        kinds: tuple[Kind, ...],
+        em1_args: dict[str, Any],
+        scanned: dict[str, datetime],
+    ) -> tuple[list[str], str] | None:
         """Plan a rebuild of a device's EM1 statistics if their calculation changed.
 
         A new method version (e.g. upgrading from 1.5, which could import
@@ -549,19 +578,19 @@ class EnergyStatisticsImporter:
             self._has_rows.discard(sid)
         return sids, signature
 
-    def _finish_rebuild(self, device, sids: list[str], signature: str) -> None:
+    def _finish_rebuild(self, device: Device, sids: list[str], signature: str) -> None:
         """Clear the old rows (the recorder runs this before the new ones)."""
         self._clear(sids)
         self._em1_signature[str(device.id)] = signature
         _LOGGER.info("Rebuilding the energy history of %s (calculation changed)", device.name)
 
     def _recorder_clear(self, statistic_ids: list[str]) -> None:
-        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder import get_instance  # type: ignore[attr-defined]  # exported at runtime
 
         get_instance(self._hass).async_clear_statistics(statistic_ids)
 
     @staticmethod
-    async def _time_zone(device) -> ZoneInfo:
+    async def _time_zone(device: Device) -> ZoneInfo:
         # dt_util loads zone data off the event loop; ZoneInfo() would block it.
         from homeassistant.util import dt as dt_util
 
@@ -572,10 +601,10 @@ class EnergyStatisticsImporter:
                 "Unknown time zone %r for %s; using %s", name, device.name, DEFAULT_TIME_ZONE
             )
             tz = await dt_util.async_get_time_zone(DEFAULT_TIME_ZONE)
-        return tz
+        return cast("ZoneInfo", tz)
 
     @staticmethod
-    def _first_hour(device, tz: ZoneInfo, now: datetime) -> datetime:
+    def _first_hour(device: Device, tz: ZoneInfo, now: datetime) -> datetime:
         if device.creation_time:
             local = datetime.fromisoformat(device.creation_time)
             if local.tzinfo is None:
@@ -584,7 +613,7 @@ class EnergyStatisticsImporter:
         return (now - FALLBACK_HISTORY).replace(minute=0, second=0, microsecond=0)
 
     async def _recorder_get_last(self, sid: str) -> LastRow:
-        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder import get_instance  # type: ignore[attr-defined]  # exported at runtime
         from homeassistant.components.recorder.statistics import get_last_statistics
 
         result = await get_instance(self._hass).async_add_executor_job(
@@ -594,14 +623,18 @@ class EnergyStatisticsImporter:
         if not rows:
             return None
         row = rows[0]
-        start = row["start"]
+        start: Any = row["start"]
         if isinstance(start, (int, float)):
             start = datetime.fromtimestamp(start, timezone.utc)
         return start, row.get("state"), row.get("sum")
 
-    def _recorder_add(self, metadata: dict, rows: list[dict]) -> None:
+    def _recorder_add(self, metadata: dict[str, Any], rows: list[dict[str, Any]]) -> None:
         from homeassistant.components.recorder.statistics import (
             async_add_external_statistics,
         )
 
-        async_add_external_statistics(self._hass, metadata, rows)
+        async_add_external_statistics(
+            self._hass,
+            cast("StatisticMetaData", metadata),
+            cast("list[StatisticData]", rows),
+        )

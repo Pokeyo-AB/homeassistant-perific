@@ -1,7 +1,12 @@
+from __future__ import annotations
+
+from typing import cast
+
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import PerificCoordinator, Device
+from .perific import ItemPacket, LatestPackets
 from .const import DOMAIN, LEGACY_SUB_TYPES
 
 import logging
@@ -33,7 +38,7 @@ def public_model(item_type: str | None, sub_type: str | None) -> str:
     return code
 
 
-def newest_packet(packets):
+def newest_packet(packets: LatestPackets | None) -> ItemPacket | None:
     """The newer of the real-time and minute packets, or None.
 
     Packet `ts` is UTC epoch ms at the start of the packet's period, so hour
@@ -62,7 +67,8 @@ class PerificEntity(CoordinatorEntity[PerificCoordinator]):
         packet = newest_packet(coordinator.get_device_data(device_id))
         info = DeviceInfo(
             connections={(CONNECTION_NETWORK_MAC, self.device.mac)} if self.device.mac else set(),
-            identifiers={(DOMAIN, self.device.id)},
+            # The id stays an int (as already registered); DeviceInfo is typed for str.
+            identifiers=cast("set[tuple[str, str]]", {(DOMAIN, self.device.id)}),
             manufacturer="Perific Technologies AB",
             model=public_model(self.device.type, self.device.item_sub_type),
             name=self.device.name,

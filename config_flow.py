@@ -17,6 +17,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .coordinator import Device
 from .hub import CannotConnect, Hub, InvalidAuth
 
 from .const import API_URL, DOMAIN, LEGACY_SUB_TYPES
@@ -60,7 +61,7 @@ async def _login_errors(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, 
     return {}
 
 
-class ConfigFlow(ConfigFlow, domain=DOMAIN):
+class ConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[no-redef]  # name is required by HA
     """Handle a config flow for Perific."""
 
     VERSION = 1
@@ -144,7 +145,7 @@ class PerificOptionsFlow(OptionsFlow):
     def __init__(self) -> None:
         self._device_id: str | None = None
 
-    def _devices(self) -> list:
+    def _devices(self) -> list[Device]:
         """First-generation devices whose energy is estimated from current.
 
         Optical-sensor devices are left out: their energy is the meter's own.

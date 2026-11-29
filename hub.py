@@ -1,4 +1,9 @@
+from __future__ import annotations
+
 import logging
+
+import aiohttp
+
 from .perific import Client, Item, LatestItemPackets, PhaseDataPoint, Token
 from .perific.client import AuthenticationError
 
@@ -15,13 +20,13 @@ class CannotConnect(Exception):
 
 class Hub:
 
-    def __init__(self, host: str, session=None) -> None:
+    def __init__(self, host: str, session: aiohttp.ClientSession | None = None) -> None:
         """Initialize."""
         self.host = host
         self.client = Client(host, session)
-        self.token: Token = None
-        self.username: str = None
-        self.password: str = None
+        self.token: Token = None  # type: ignore[assignment]  # set by async_login
+        self.username: str = None  # type: ignore[assignment]  # set by async_login
+        self.password: str = None  # type: ignore[assignment]  # set by async_login
         
 
     async def async_login(self, username: str, password: str) -> None:

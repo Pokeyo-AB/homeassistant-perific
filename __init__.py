@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.core import callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from .hub import CannotConnect, Hub, InvalidAuth
-from .coordinator import PerificCoordinator
+from .coordinator import Device, PerificCoordinator
 from .const import API_URL, DOMAIN
 from .energy_statistics import EnergyStatisticsImporter
 
@@ -79,7 +81,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
         return False
 
 
-def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImporter:
+def start_energy_statistics(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    hub: Hub,
+    devices: list[Device] | Callable[[], list[Device]],
+) -> EnergyStatisticsImporter:
     """Import energy history now, then at :10 past every hour.
 
     Each run is a background task of the config entry, so unloading or
@@ -96,7 +103,7 @@ def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImport
     )
 
     @callback
-    def _run(_now=None) -> None:
+    def _run(_now: Any = None) -> None:
         entry.async_create_background_task(
             hass, importer.async_run(), "perific_energy_statistics"
         )
@@ -108,7 +115,7 @@ def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImport
 
 
 async def async_remove_config_entry_device(
-    hass: HomeAssistant, entry: ConfigEntry, device_entry
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: DeviceEntry
 ) -> bool:
     """Allow deleting a device only once it is no longer on the Perific account."""
     current = {str(d.id) for d in getattr(getattr(entry, "runtime_data", None), "devices", [])}
