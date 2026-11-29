@@ -16,6 +16,9 @@ class Device(BaseModel):
     name: str
     type: str
     mac: str|None = None
+    # Local wall time without offset, e.g. "2025-03-27T15:44:33"
+    creation_time: str|None = None
+    time_zone: str|None = None
 
 class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
     """Class to manage fetching Perific data."""
@@ -36,7 +39,14 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         try:
             data = await self.hub.fetch_devices()
             self.devices = [
-                Device(id=item.id, name=item.name, type=item.item_type, mac=item.mac_address)
+                Device(
+                    id=item.id,
+                    name=item.name,
+                    type=item.item_type,
+                    mac=item.mac_address,
+                    creation_time=item.creation_time,
+                    time_zone=item.time_zone,
+                )
                 for item in data
             ]
         except Exception as e:
