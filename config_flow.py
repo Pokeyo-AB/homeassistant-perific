@@ -1,4 +1,4 @@
-"""Config flow for the Perific Meter integration."""
+"""Config flow for the Perific integration."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
 
 
 class ConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Perific Meter."""
+    """Handle a config flow for Perific."""
 
     VERSION = 1
 

@@ -1,4 +1,4 @@
-"""Diagnostics support for Perific Meter integration."""
+"""Diagnostics support for Perific integration."""
 from __future__ import annotations
 
 from typing import Any

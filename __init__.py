@@ -1,4 +1,4 @@
-"""The Perific Meter integration."""
+"""The Perific integration."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ type HubConfigEntry = ConfigEntry[PerificCoordinator]  # noqa: F821
 
 # TODO Update entry annotation
 async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
-    """Set up Perific Meter from a config entry."""
+    """Set up Perific from a config entry."""
 
     try:
         hub = Hub(API_URL, async_get_clientsession(hass))

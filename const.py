@@ -1,4 +1,4 @@
-"""Constants for the Perific Meter integration."""
+"""Constants for the Perific integration."""
 
 DOMAIN = "perific"
 API_URL = "https://api.enegic.com"
