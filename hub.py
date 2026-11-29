@@ -6,10 +6,10 @@ _LOGGER = logging.getLogger(__name__)
 
 class Hub:
 
-    def __init__(self, host: str) -> None:
+    def __init__(self, host: str, session=None) -> None:
         """Initialize."""
         self.host = host
-        self.client = Client(host)
+        self.client = Client(host, session)
         self.token: Token = None
         self.username: str = None
         self.password: str = None

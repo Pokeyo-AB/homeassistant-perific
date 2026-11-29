@@ -8,6 +8,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.core import callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 from .hub import Hub
 from .coordinator import PerificCoordinator
@@ -28,7 +29,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
     """Set up Perific Meter from a config entry."""
 
     try:
-        hub = Hub(API_URL)
+        hub = Hub(API_URL, async_get_clientsession(hass))
         logged_in = await hub.authenticate(entry.data["username"], entry.data["password"])
         if not logged_in:
             _LOGGER.error("Authentication failed for user: %s", entry.data["username"])

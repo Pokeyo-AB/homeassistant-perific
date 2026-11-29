@@ -1,5 +1,7 @@
-import aiohttp
+from contextlib import asynccontextmanager
 from typing import Optional, List
+
+import aiohttp
 from pydantic import BaseModel, Field
 
 class Token(BaseModel):
@@ -67,8 +69,28 @@ class LatestItemPackets(BaseModel):
 
 class Client:
     
-    def __init__(self, host: str):
+    def __init__(self, host: str, session: aiohttp.ClientSession | None = None):
+        """`session`: a shared session (Home Assistant's); it is never closed here.
+
+        Without one, each request opens and closes its own session.
+        """
         self.host = host
+        self._shared_session = session
+
+    @asynccontextmanager
+    async def _session(self):
+        if self._shared_session is not None:
+            yield self._shared_session
+        else:
+            async with aiohttp.ClientSession() as session:
+                yield session
+
+    @staticmethod
+    async def _body(response) -> str:
+        try:
+            return (await response.text())[:500]
+        except Exception:  # noqa: BLE001 - only used for error messages
+            return ""
         
     async def authenticate(self, username: str, password: str) -> Token:
         # PUT https://api.enegic.com/createtoken
@@ -80,7 +102,7 @@ class Client:
         #     "ValidTo": "2026-04-21T07:04:40.8966468Z"
         # },
         url = f"{self.host}/createtoken"
-        async with aiohttp.ClientSession() as session:
+        async with self._session() as session:
             async with session.put(
                 url,
                 json={"username": username, "password": password},
@@ -96,7 +118,7 @@ class Client:
                     else:
                         raise Exception("Invalid response: TokenInfo not found")
                 else:
-                    raise Exception(f"Authentication failed: {response.status} {response.text}")        
+                    raise Exception(f"Authentication failed: {response.status} {await self._body(response)}")        
     
     async def getLatestPackets(self, token: str) -> list[LatestItemPackets]:
         # GET https://api.enegic.com/getlatestpackets
@@ -108,7 +130,7 @@ class Client:
             "Content-Type": "application/json",
         }
         
-        async with aiohttp.ClientSession() as session:
+        async with self._session() as session:
             async with session.put(url, headers=headers, timeout=10) as response:
                 if response.status == 200:
                     data = await response.json()
@@ -117,7 +139,7 @@ class Client:
                 elif response.status == 401:
                     raise AuthenticationError("Unauthorized access")
                 else:
-                    raise Exception(f"Failed to get latest packets: {response.status} {response.text}")
+                    raise Exception(f"Failed to get latest packets: {response.status} {await self._body(response)}")
     
     async def getAccountOverview(self, token: str) -> AccountOverviewResponse:
         # GET https://api.enegic.com/getaccountoverview
@@ -129,7 +151,7 @@ class Client:
             "Content-Type": "application/json",
         }
         
-        async with aiohttp.ClientSession() as session:
+        async with self._session() as session:
             async with session.get(url, headers=headers, timeout=10) as response:
                 if response.status == 200:
                     data = await response.json()
@@ -138,7 +160,7 @@ class Client:
                 elif response.status == 401:
                     raise AuthenticationError("Unauthorized access")
                 else:
-                    raise Exception(f"Failed to get account overview: {response.status} {response.text}")
+                    raise Exception(f"Failed to get account overview: {response.status} {await self._body(response)}")
 
     async def getPhaseData(
         self,
@@ -167,7 +189,7 @@ class Client:
             "GroupBy": "Day",
             "TimeZone": time_zone,
         }
-        async with aiohttp.ClientSession() as session:
+        async with self._session() as session:
             async with session.put(url, headers=headers, json=body, timeout=30) as response:
                 if response.status == 200:
                     groups = await response.json()
@@ -179,7 +201,7 @@ class Client:
                 elif response.status == 401:
                     raise AuthenticationError("Unauthorized access")
                 else:
-                    raise Exception(f"Failed to get phase data: {response.status} {response.text}")
+                    raise Exception(f"Failed to get phase data: {response.status} {await self._body(response)}")
 
 class AuthenticationError(Exception):
     """Custom exception for authentication errors."""
