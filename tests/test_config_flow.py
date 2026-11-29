@@ -338,7 +338,8 @@ async def test_calibration_picks_a_device_when_there_are_several(hass):
 
     entry = _entry_with_devices(hass, [
         Device(id=7, name="Effektvakt", type="Phase", item_sub_type="CurrentSensor"),
-        Device(id=8, name="Garage", type="Phase", item_sub_type="CurrentSensor")])
+        Device(id=8, name="Garage", type="Phase", item_sub_type="CurrentSensor",
+               creation_time="2024-05-01T08:00:00")])
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["step_id"] == "init"
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"device": "8"})
@@ -560,3 +561,23 @@ def test_calibration_translations_are_complete():
     assert options["step"]["menu"]["menu_options"]["remove"]
     assert options["step"]["remove"]["data"]["periods"]
     assert options["error"]["future_date"]
+
+
+async def test_without_a_first_day_the_chosen_date_is_kept(hass):
+    from custom_components.perific.coordinator import Device
+
+    entry = _entry_with_devices(hass, [Device(id=7, name="Effektvakt", type="Phase",
+                                              item_sub_type="CurrentSensor")])
+    result = await _open_calibrate(hass, entry)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {"apply_from": _today(), "scale": 1.1, "offset": 0.0})
+    assert entry.options["calibration"]["7"] == [{"from": _today(), "scale": 1.1, "offset": 0.0}]
+
+
+async def test_an_error_keeps_what_was_entered(hass):
+    entry = _entry_with_devices(hass, [_effektvakt()])
+    result = await _open_calibrate(hass, entry)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"apply_from": _today(2), "scale": 1.3, "offset": 0.4})
+    defaults = {str(k): (k.description or {}).get("suggested_value") for k in result["data_schema"].schema}
+    assert defaults["scale"] == 1.3 and defaults["offset"] == 0.4

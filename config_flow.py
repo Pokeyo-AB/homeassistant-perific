@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 import logging
 from typing import Any
 
@@ -214,8 +214,11 @@ class PerificOptionsFlow(OptionsFlow):
 
     @staticmethod
     def _first_day(device: Device) -> date | None:
+        """The device's first day (its creation date), if known."""
+        if not device.creation_time:
+            return None
         try:
-            return date.fromisoformat(str(device.creation_time)[:10])
+            return datetime.fromisoformat(device.creation_time).date()
         except ValueError:
             return None
 
@@ -249,7 +252,9 @@ class PerificOptionsFlow(OptionsFlow):
             if start > today:
                 errors["apply_from"] = "future_date"
             else:
-                key = None if first is None or start <= first else start.isoformat()
+                # On or before the first day means from the beginning; without
+                # a known first day the chosen date is kept as it is.
+                key = None if first is not None and start <= first else start.isoformat()
                 kept = [p for p in periods if p[0] != key]
                 return self._save(
                     calibration_periods(
@@ -258,19 +263,19 @@ class PerificOptionsFlow(OptionsFlow):
                     )
                 )
         latest = periods[-1] if periods else (None, 1.0, 0.0)
+        schema = vol.Schema(
+            {
+                vol.Required("apply_from"): DateSelector(),
+                vol.Required("scale"): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=3.0)),
+                vol.Required("offset"): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=10.0)),
+            }
+        )
+        suggested = user_input or {
+            "apply_from": today.isoformat(), "scale": latest[1], "offset": latest[2],
+        }
         return self.async_show_form(
             step_id="calibrate",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("apply_from", default=today.isoformat()): DateSelector(),
-                    vol.Required("scale", default=latest[1]): vol.All(
-                        vol.Coerce(float), vol.Range(min=0.1, max=3.0)
-                    ),
-                    vol.Required("offset", default=latest[2]): vol.All(
-                        vol.Coerce(float), vol.Range(min=0.0, max=10.0)
-                    ),
-                }
-            ),
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
             description_placeholders=self._describe(periods, device),
             errors=errors,
         )
