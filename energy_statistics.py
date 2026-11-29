@@ -156,9 +156,6 @@ from collections.abc import Awaitable, Callable  # noqa: E402
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_TIME_ZONE = "Europe/Stockholm"
-# Pause between API calls when a run needs several (the first backfill), to go
-# easy on the Perific servers. An hourly run makes one call and never pauses.
-BACKFILL_PAUSE = 1.0
 # Scan marks stay this far behind the newest complete hour (see _import_device).
 SCAN_LOOKBACK = timedelta(hours=24)
 # Fallback start when a device reports no creation time.
@@ -330,7 +327,6 @@ class EnergyStatisticsImporter:
         self._add = add or self._recorder_add
         self._chunk = chunk
         self._lock = asyncio.Lock()
-        self._sleep = asyncio.sleep
         # statistic id -> first hour not yet scanned. Stored (Home Assistant
         # Store) so that a statistic a device never reports, or stopped
         # reporting, is not fetched from the start every hour or restart,
@@ -410,8 +406,6 @@ class EnergyStatisticsImporter:
         chunk_start = fetch_from
         try:
             while chunk_start + HOUR <= now:
-                if chunk_start > fetch_from:
-                    await self._sleep(BACKFILL_PAUSE)
                 chunk_end = min(chunk_start + self._chunk, now)
                 try:
                     points = await self._hub.get_phase_data(

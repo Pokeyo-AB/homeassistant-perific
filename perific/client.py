@@ -1,3 +1,5 @@
+import asyncio
+import time
 from contextlib import asynccontextmanager
 from typing import Any, Optional, List
 
@@ -77,15 +79,53 @@ class LatestItemPackets(BaseModel):
     latest_packets: LatestPackets = Field(alias="LatestPackets")
         
 
+class RateLimiter:
+    """Spaces the start of API calls at least `interval` seconds apart.
+
+    One limiter is shared by every call a client makes (login, account
+    overview, live packets, history), so concurrent callers queue up instead
+    of hitting the Perific API back to back.
+    """
+
+    def __init__(self, interval: float, monotonic=time.monotonic, sleep=asyncio.sleep):
+        self._interval = interval
+        self._monotonic = monotonic
+        self._sleep = sleep
+        self._lock = asyncio.Lock()
+        self._last_start: float | None = None
+
+    async def __aenter__(self):
+        async with self._lock:
+            if self._last_start is not None:
+                wait = self._interval - (self._monotonic() - self._last_start)
+                if wait > 0:
+                    await self._sleep(wait)
+            self._last_start = self._monotonic()
+        return self
+
+    async def __aexit__(self, *exc) -> bool:
+        return False
+
+
+# Minimum time between the start of two calls to the Perific API.
+API_CALL_INTERVAL = 0.25
+
+
 class Client:
     
-    def __init__(self, host: str, session: aiohttp.ClientSession | None = None):
+    def __init__(
+        self,
+        host: str,
+        session: aiohttp.ClientSession | None = None,
+        rate_limiter: RateLimiter | None = None,
+    ):
         """`session`: a shared session (Home Assistant's); it is never closed here.
 
         Without one, each request opens and closes its own session.
         """
         self.host = host
         self._shared_session = session
+        self._rate_limiter = rate_limiter or RateLimiter(API_CALL_INTERVAL)
 
     @asynccontextmanager
     async def _session(self):
@@ -112,7 +152,7 @@ class Client:
         #     "ValidTo": "2026-04-21T07:04:40.8966468Z"
         # },
         url = f"{self.host}/createtoken"
-        async with self._session() as session:
+        async with self._rate_limiter, self._session() as session:
             async with session.put(
                 url,
                 json={"username": username, "password": password},
@@ -140,7 +180,7 @@ class Client:
             "Content-Type": "application/json",
         }
         
-        async with self._session() as session:
+        async with self._rate_limiter, self._session() as session:
             async with session.put(url, headers=headers, timeout=10) as response:
                 if response.status == 200:
                     data = await response.json()
@@ -161,7 +201,7 @@ class Client:
             "Content-Type": "application/json",
         }
         
-        async with self._session() as session:
+        async with self._rate_limiter, self._session() as session:
             async with session.get(url, headers=headers, timeout=10) as response:
                 if response.status == 200:
                     data = await response.json()
@@ -199,7 +239,7 @@ class Client:
             "GroupBy": "Day",
             "TimeZone": time_zone,
         }
-        async with self._session() as session:
+        async with self._rate_limiter, self._session() as session:
             async with session.put(url, headers=headers, json=body, timeout=30) as response:
                 if response.status == 200:
                     groups = await response.json()
