@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.core import callback
+from homeassistant.helpers.event import async_track_time_change
 from .hub import Hub
 from .coordinator import PerificCoordinator
 from .const import API_URL
@@ -48,14 +48,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
 
 
 def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImporter:
-    """Import energy history now (in the background) and then every hour."""
+    """Import energy history now, then at :10 past every hour.
+
+    Each run is a background task of the config entry, so unloading or
+    reloading the integration cancels a run in progress.
+    """
     importer = EnergyStatisticsImporter(hass, hub, devices)
-    entry.async_create_background_task(
-        hass, importer.async_run(), "perific_energy_statistics"
-    )
-    entry.async_on_unload(
-        async_track_time_interval(hass, importer.async_run, timedelta(hours=1))
-    )
+
+    @callback
+    def _run(_now=None) -> None:
+        entry.async_create_background_task(
+            hass, importer.async_run(), "perific_energy_statistics"
+        )
+
+    _run()
+    # Ten minutes past the hour gives Perific time to close the previous hour.
+    entry.async_on_unload(async_track_time_change(hass, _run, minute=10, second=0))
     return importer
 
 
