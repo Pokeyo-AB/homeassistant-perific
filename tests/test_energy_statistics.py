@@ -646,3 +646,33 @@ def test_em1_settings_tolerate_bad_shapes():
     assert em1_settings({"phase": "3P"}) == (230.0, 1)
     assert em1_settings({"phase": {"type": "3P+1P", "voltage": True, "nodelist": ["x", None]}}) == (230.0, 1)
     assert em1_settings('{"phase": {"voltage": 240}}') == (230.0, 1)  # not parsed here
+
+
+def test_backfill_pauses_between_calls_but_not_after_the_last():
+    pauses = []
+
+    async def fake_sleep(seconds):
+        pauses.append(seconds)
+
+    hub = FakeHub([])
+    imp, _ = _importer(hub)
+    imp._sleep = fake_sleep
+    imp._devices = [Device(id=1, name="Old", type="Phase", creation_time="2026-10-01T00:00:00",
+                           time_zone="Europe/Stockholm")]
+    asyncio.run(imp.async_run(NOW))
+    assert len(hub.calls) > 3
+    assert pauses == [1.0] * (len(hub.calls) - 1)
+
+
+def test_hourly_run_does_not_pause():
+    pauses = []
+
+    async def fake_sleep(seconds):
+        pauses.append(seconds)
+
+    hub = FakeHub([("2026-11-01T14:00:00", 100.0, None)])
+    imp, _ = _importer(hub, last={"perific:energy_import_1": (datetime(2026, 11, 1, 12, tzinfo=UTC), 99.0, 1.0)},
+                       store=FakeStore({"scanned_to": {}}))
+    imp._sleep = fake_sleep
+    asyncio.run(imp.async_run(NOW))
+    assert pauses == []
