@@ -57,13 +57,19 @@ class PerificSensorEntityDescription(SensorEntityDescription):
 
 
 def safe_get(data, attr, index):
+    """Return data.attr[index], or the whole value when index is -1.
+
+    Missing fields give None. Real zeros are kept: an energy counter at 0.0
+    (e.g. hwo with no export) is a valid reading, not a missing one.
+    """
     try:
         value = getattr(data, attr)
-        if value:
-            if index == -1:
-                return value
-            elif len(value) > index:
-                return value[index]
+        if value is None:
+            return None
+        if index == -1:
+            return value
+        if len(value) > index:
+            return value[index]
     except Exception:
         return None
     return None
@@ -198,7 +204,10 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         suggested_display_precision=3,
-        value_func=lambda data: data.data.hwo if data.data.hwo is not None else -1,
+        # None (unknown) when the device does not report hwo; older firmware
+        # (packet version 2) has no hwi/hwo. A -1 sentinel here would be
+        # recorded as a reading and break the long-term statistics.
+        value_func=lambda data: safe_get(data.data, "hwo", -1),
     ),
     PerificSensorEntityDescription(
         key=ATTR_MAC_ADDRESS,

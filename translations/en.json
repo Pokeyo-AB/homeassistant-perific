@@ -56,6 +56,10 @@
         "name": "Power L3",
         "icon": "mdi:flash"
       },
+      "energy_total": {
+        "name": "Energy Total",
+        "icon": "mdi:transmission-tower-import"
+      },
       "energy_export_total": {
         "name": "Energy Export Total",
         "icon": "mdi:transmission-tower-export"

@@ -28,7 +28,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
         hub = Hub(API_URL)
         logged_in = await hub.authenticate(entry.data["username"], entry.data["password"])
         if not logged_in:
-            LOGGER.error("Authentication failed for user: %s", entry.data["username"])
+            _LOGGER.error("Authentication failed for user: %s", entry.data["username"])
             return False
     
         entry.runtime_data = PerificCoordinator(hass, hub)
