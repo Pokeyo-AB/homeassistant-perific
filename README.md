@@ -125,7 +125,7 @@ Each calibration applies **from a date** (*Apply from*, default today):
 
 A calibration with the same date replaces it, and **Configure → Remove
 calibrations** removes one (its hours are recalculated with the one before).
-A calibration saved before 1.8 counts as one from the beginning; upgrading does
+A calibration saved before 1.7 counts as one from the beginning; upgrading does
 not recalculate anything.
 
 Keep in mind:

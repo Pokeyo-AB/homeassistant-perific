@@ -333,7 +333,7 @@ Period = tuple[str | None, float, float]
 def calibration_periods(raw: Any) -> list[Period]:
     """A device's calibration periods from the options, oldest first.
 
-    Before 1.8 a device had one calibration ({"scale", "offset"}); it is the
+    Before 1.7 a device had one calibration ({"scale", "offset"}); it is the
     period from the beginning. Bad entries are skipped.
     """
     if isinstance(raw, Mapping):
@@ -716,7 +716,7 @@ class EnergyStatisticsImporter:
         stored = self._em1_signature.get(str(device.id))
         if stored == signature:
             return None
-        # Before 1.8 the signature held the (single) calibration as well.
+        # Before 1.7 the signature held the (single) calibration as well.
         periods = self._periods(device)
         legacy = periods[0] if len(periods) == 1 and periods[0][0] is None else (None, 1.0, 0.0)
         legacy_args = {**em1_args, "calibration": _as_calibration(legacy[1], legacy[2])}
