@@ -1,7 +1,9 @@
-"""Copy the Perific meter's hourly kWh counters into long-term statistics.
+"""Copy the Perific meter's hourly energy into long-term statistics.
 
-The pure helpers here (hourly_counter, build_rows) do not import Home
-Assistant, so they can be tested on their own.
+Total import/export come from the meter's kWh counters (hwi/hwo), per-phase
+import from the hourly per-phase amounts (hwpi). The pure helpers
+(hourly_counter, hourly_amounts, build_rows, build_amount_rows) do not
+import Home Assistant, so they can be tested on their own.
 """
 from __future__ import annotations
 
@@ -154,6 +156,8 @@ from collections.abc import Awaitable, Callable  # noqa: E402
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_TIME_ZONE = "Europe/Stockholm"
+# Scan marks stay this far behind the newest complete hour (see _import_device).
+SCAN_LOOKBACK = timedelta(hours=24)
 # Fallback start when a device reports no creation time.
 FALLBACK_HISTORY = timedelta(days=30)
 
@@ -230,19 +234,29 @@ class EnergyStatisticsImporter:
         # while a newly added statistic is backfilled once.
         self._store = store
         self._scanned_to: dict[str, datetime] | None = None
+        # Statistics that have had rows imported; one of these with no stored
+        # rows was deleted by the user and is rebuilt from the start.
+        self._has_rows: set[str] = set()
 
     async def _load_scanned(self) -> dict[str, datetime]:
         if self._scanned_to is None:
             data = (await self._store.async_load() if self._store else None) or {}
-            self._scanned_to = {
-                sid: datetime.fromisoformat(ts) for sid, ts in data.get("scanned_to", {}).items()
-            }
+            self._scanned_to = {}
+            for sid, ts in (data.get("scanned_to") or {}).items():
+                try:
+                    self._scanned_to[sid] = datetime.fromisoformat(ts)
+                except (TypeError, ValueError):
+                    _LOGGER.debug("Ignoring bad scan mark %r for %s", ts, sid)
+            self._has_rows = set(data.get("has_rows") or [])
         return self._scanned_to
 
     async def _save_scanned(self) -> None:
         if self._store and self._scanned_to is not None:
             await self._store.async_save(
-                {"scanned_to": {sid: ts.isoformat() for sid, ts in self._scanned_to.items()}}
+                {
+                    "scanned_to": {sid: ts.isoformat() for sid, ts in self._scanned_to.items()},
+                    "has_rows": sorted(self._has_rows),
+                }
             )
 
     async def async_run(self, now: datetime | None = None) -> None:
@@ -269,17 +283,25 @@ class EnergyStatisticsImporter:
         # kind key -> [last_start, last_state, last_sum]
         state: dict[str, list] = {}
         starts: list[datetime] = []
+        # The running hour is never imported, so the next run fetches it again.
+        complete_until = now.replace(minute=0, second=0, microsecond=0)
         for kind in KINDS:
             sid = statistic_id(kind.key, device.id)
             last = await self._get_last(sid)
             state[kind.key] = list(last) if last else [None, None, None]
-            start = last[0] + HOUR if last and last[0] is not None else first_hour
-            if sid in scanned:
-                start = max(start, scanned[sid])
+            has_stored_rows = bool(last and last[0] is not None)
+            start = last[0] + HOUR if has_stored_rows else first_hour
+            mark = scanned.get(sid)
+            # The scan mark (kept a day behind) skips history that was already
+            # scanned, so a statistic the device never reports or stopped
+            # reporting is not refetched every hour. It is ignored when it is in
+            # the future (wrong clock) and for a statistic that had rows but
+            # has none now (deleted by the user), which is rebuilt.
+            deleted = not has_stored_rows and sid in self._has_rows
+            if mark is not None and mark <= complete_until and not deleted:
+                start = max(start, mark)
             starts.append(start)
         fetch_from = min(starts)
-        # The running hour is never imported, so the next run fetches it again.
-        complete_until = now.replace(minute=0, second=0, microsecond=0)
 
         chunk_start = fetch_from
         try:
@@ -299,16 +321,19 @@ class EnergyStatisticsImporter:
                     )
                     return
                 for kind in KINDS:
-                    self._add_kind(device, kind, state, points, tz, chunk_start, now)
+                    if self._add_kind(device, kind, state, points, tz, chunk_start, now):
+                        self._has_rows.add(statistic_id(kind.key, device.id))
                 chunk_start = chunk_end
         finally:
-            reached = min(chunk_start, complete_until)
+            # Keep the mark a day behind, so data Perific delivers late for the
+            # newest hours is still picked up by the next runs.
+            reached = min(chunk_start, complete_until - SCAN_LOOKBACK)
             for kind in KINDS:
-                sid = statistic_id(kind.key, device.id)
-                scanned[sid] = max(scanned.get(sid, reached), reached)
+                scanned[statistic_id(kind.key, device.id)] = reached
             await self._save_scanned()
 
-    def _add_kind(self, device, kind: Kind, state, points, tz, chunk_start, now) -> None:
+    def _add_kind(self, device, kind: Kind, state, points, tz, chunk_start, now) -> bool:
+        """Add this chunk's rows for one statistic; True if any were added."""
         last_start, last_state, last_sum = state[kind.key]
         if kind.index is None:
             values = hourly_counter(points, kind.field, tz, chunk_start)
@@ -319,10 +344,12 @@ class EnergyStatisticsImporter:
             rows = build_rows(values, last_state, last_sum, now)
         else:
             rows = build_amount_rows(values, last_sum, now)
-        if rows:
-            self._add(_metadata(kind, device), rows)
-            last = rows[-1]
-            state[kind.key] = [last["start"], last.get("state"), last["sum"]]
+        if not rows:
+            return False
+        self._add(_metadata(kind, device), rows)
+        last = rows[-1]
+        state[kind.key] = [last["start"], last.get("state"), last["sum"]]
+        return True
 
     @staticmethod
     async def _time_zone(device) -> ZoneInfo:

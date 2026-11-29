@@ -442,3 +442,59 @@ def test_scan_marks_survive_a_restart():
     imp2._devices = [old]
     asyncio.run(imp2.async_run(NOW + timedelta(hours=1)))
     assert first > 5 and len(hub.calls) - first == 1
+
+
+# --- review fixes: late phase data, marks vs. stored rows ---
+
+def test_phase_hour_arriving_late_is_not_lost():
+    # 14:00 UTC closes without hwpi at the 15:10 run; it arrives by 16:10.
+    rows_first = [("2026-11-01T14:00:00", 100.0, None, [0.1, 0.1, 0.1]),
+                  ("2026-11-01T15:00:00", 101.0, None)]  # 14:00 UTC hour, no hwpi yet
+    rows_later = [("2026-11-01T14:00:00", 100.0, None, [0.1, 0.1, 0.1]),
+                  ("2026-11-01T15:00:00", 101.0, None, [0.3, 0.3, 0.3]),
+                  ("2026-11-01T16:00:00", 103.0, None, [0.4, 0.4, 0.4])]
+    hub = FakeHub(rows_first)
+    store = FakeStore()
+    stored = {}
+
+    async def get_last(sid):
+        return stored.get(sid)
+
+    def add(metadata, rows):
+        last = rows[-1]
+        stored[metadata["statistic_id"]] = (last["start"], last.get("state"), last["sum"])
+
+    device = Device(id=1, name="Lastbalancer", type="Phase", creation_time="2026-11-01T14:00:00",
+                    time_zone="Europe/Stockholm")
+    imp = EnergyStatisticsImporter(None, hub, [device], get_last=get_last, add=add, store=store)
+    asyncio.run(imp.async_run(datetime(2026, 11, 1, 15, 10, tzinfo=UTC)))
+    hub.rows = rows_later
+    imp2 = EnergyStatisticsImporter(None, hub, [device], get_last=get_last, add=add, store=store)
+    asyncio.run(imp2.async_run(datetime(2026, 11, 1, 16, 10, tzinfo=UTC)))
+    assert round(stored["perific:energy_import_l1_1"][2], 6) == 0.8  # 0.1 + 0.3 + 0.4
+
+
+def test_deleted_statistic_is_rebuilt_despite_scan_mark():
+    hub = FakeHub([("2026-11-01T10:00:00", 100.0, None, [0.1, 0.2, 0.7]),
+                   ("2026-11-01T11:00:00", 101.0, None, [0.2, 0.3, 0.5])])
+    marks = {sid: "2026-11-01T13:00:00+00:00" for sid in (
+        "perific:energy_import_1", "perific:energy_export_1", "perific:energy_import_l1_1",
+        "perific:energy_import_l2_1", "perific:energy_import_l3_1")}
+    total_last = (datetime(2026, 11, 1, 10, tzinfo=UTC), 101.0, 1.0)
+    # import_l1 has a mark but no rows (user deleted it): it must be rebuilt.
+    imp, added = _importer(hub, last={"perific:energy_import_1": total_last},
+                           store=FakeStore({"scanned_to": marks, "has_rows": [
+                               "perific:energy_import_l1_1"]}))
+    asyncio.run(imp.async_run(NOW))
+    assert "perific:energy_import_l1_1" in [m["statistic_id"] for m, _ in added]
+
+
+def test_future_scan_mark_is_ignored():
+    hub = FakeHub([("2026-11-01T10:00:00", 100.0, None, [0.1, 0.2, 0.7]),
+                   ("2026-11-01T11:00:00", 101.0, None, [0.2, 0.3, 0.5])])
+    future = {sid: "2027-01-01T00:00:00+00:00" for sid in (
+        "perific:energy_import_1", "perific:energy_export_1", "perific:energy_import_l1_1",
+        "perific:energy_import_l2_1", "perific:energy_import_l3_1")}
+    imp, added = _importer(hub, store=FakeStore({"scanned_to": future}))
+    asyncio.run(imp.async_run(NOW))
+    assert "perific:energy_import_1" in [m["statistic_id"] for m, _ in added]
