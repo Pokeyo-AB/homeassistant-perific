@@ -31,4 +31,7 @@ jobs:
         run: pip install -r ${{ matrix.requirements }}
       - name: Run tests
         working-directory: tests
-        run: python -m pytest -q
+        run: >-
+          python -m pytest -q
+          --cov=custom_components.perific --cov=perific_integration
+          --cov-report=term-missing:skip-covered --cov-fail-under=95

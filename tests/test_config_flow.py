@@ -315,3 +315,43 @@ async def test_only_option_changes_reload_the_entry(hass):
         hass.config_entries.async_update_entry(entry, options={"calibration": {"1": {"scale": 1.1, "offset": 0.0}}})
         await hass.async_block_till_done()
         assert reload.call_count == 1
+
+
+async def test_calibration_picks_a_device_when_there_are_several(hass):
+    from custom_components.perific.coordinator import Device
+
+    entry = _entry_with_devices(hass, [
+        Device(id=7, name="Effektvakt", type="Phase", item_sub_type="CurrentSensor"),
+        Device(id=8, name="Garage", type="Phase", item_sub_type="CurrentSensor")])
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["step_id"] == "init"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"device": "8"})
+    assert result["step_id"] == "calibrate"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"scale": 1.2, "offset": 0.1})
+    assert entry.options["calibration"] == {"8": {"scale": 1.2, "offset": 0.1}}
+
+
+@pytest.mark.parametrize(("error", "reason"), [("CannotConnect", "cannot_connect"), ("RuntimeError", "unknown")])
+async def test_reauth_other_errors(hass, error, reason):
+    from custom_components.perific import hub
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "old"})
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    with patch(LOGIN, side_effect=(getattr(hub, error, None) or RuntimeError)("x")):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PASSWORD: "new"})
+    assert result["errors"] == {"base": reason}
+
+
+async def test_unexpected_setup_error_fails_setup(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    with patch(LOGIN, return_value=None), patch(
+        "custom_components.perific.PerificCoordinator", side_effect=RuntimeError("bug")
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR

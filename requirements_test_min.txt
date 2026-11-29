@@ -2,3 +2,5 @@
 # 0.13.235 -> Home Assistant 2025.4.3.
 pytest-homeassistant-custom-component==0.13.235
 pydantic>=2.10.0
+# Coverage (CI requires at least 95 %); pytest-cov also comes with the harness.
+pytest-cov

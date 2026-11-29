@@ -1,0 +1,107 @@
+"""End to end in Home Assistant: entities from a real payload, and the energy
+import through the real recorder."""
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from homeassistant.helpers import device_registry as dr
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
+)
+
+import custom_components.perific.hub  # noqa: F401  (so patch() can resolve it)
+from custom_components.perific.perific.client import Item, LatestItemPackets, PhaseDataPoint
+
+DOMAIN = "perific"
+HUB = "custom_components.perific.hub.Hub"
+NOW_MS = 1795970000000
+
+ITEM = Item(ItemId=1743090273405, Name="Lastbalancer", SystemName="Lastbalancer",
+            ItemCategory="LocalPhysical", ItemType="Phase", ItemSubType="EM2One",
+            MacAddress="c0:5d:89:a9:1e:5c", TimeZone="Europe/Stockholm",
+            CreationTime="2026-11-29T10:00:00")
+PACKETS = LatestItemPackets(**{"ItemId": 1743090273405, "LatestPackets": {
+    "PhaseRealTime": {"hdr": 1002, "iid": 1, "ts": NOW_MS, "seqno": 1, "it": "Phase", "pv": 3,
+                      "fw": "4.5.9-b", "rssi": -69,
+                      "data": {"dv": 2, "hiavg": [1.7, 2.2, 3.5], "huavg": [236.4, 238.6, 234.6]}},
+    "PhaseMinute": {"hdr": 1004, "iid": 1, "ts": NOW_MS, "seqno": 1, "it": "Phase", "pv": 3,
+                    "fw": "4.5.9-b", "rssi": -69,
+                    "data": {"dv": 2, "hiavg": [1.6, 2.1, 3.4], "huavg": [236, 238, 234],
+                             "hwi": 124927.06, "hwo": 0}}}})
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(recorder_mock, enable_custom_integrations):
+    yield
+
+
+async def _setup(hass, phase_rows=None):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+
+    async def phase_data(self, item_id, start, end, time_zone):
+        return phase_rows or []
+
+    with patch(f"{HUB}.async_login", return_value=None), patch(
+        f"{HUB}.fetch_devices", return_value=[ITEM]
+    ), patch(f"{HUB}.get_sensor_data", return_value=[PACKETS]), patch(
+        f"{HUB}.get_phase_data", phase_data
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return entry
+
+
+async def test_device_and_entities_from_a_real_payload(hass):
+    entry = await _setup(hass)
+    assert entry.state is ConfigEntryState.LOADED
+
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, 1743090273405)})
+    assert device.model == "Perific One"
+    assert device.model_id == "EM2One"
+    assert device.sw_version == "4.5.9-b"
+
+    states = {s.entity_id: s for s in hass.states.async_all() if s.entity_id.startswith(("sensor.", "binary_sensor."))}
+    by_name = {s.attributes.get("friendly_name"): s.state for s in states.values()}
+    assert by_name["Lastbalancer Current L3"] == "3.5"
+    assert by_name["Lastbalancer Energy Total"] == "124927.06"
+    assert by_name["Lastbalancer Wi-Fi signal"] == "-69"
+    assert by_name["Lastbalancer Firmware"] == "4.5.9-b"
+    # Diagnostics-only metadata and minute currents (device has a meter counter)
+    # are not enabled by default.
+    assert "Lastbalancer MAC address" not in by_name
+    assert "Lastbalancer Minute current L1" not in by_name
+
+
+async def test_energy_history_through_the_real_recorder(hass):
+    from homeassistant.components.recorder.statistics import get_last_statistics
+    from homeassistant.components.recorder import get_instance
+
+    rows = [PhaseDataPoint(ts=f"2026-11-29T{h:02d}:00:00",
+                           data={"dv": 2, "hwi": 124900.0 + h, "hwpi": [0.2, 0.3, 0.5]})
+            for h in range(10, 14)]
+    entry = await _setup(hass, phase_rows=rows)
+    importer_now = datetime(2026, 11, 29, 14, 30, tzinfo=timezone.utc)
+    from custom_components.perific.energy_statistics import EnergyStatisticsImporter
+
+    importer = EnergyStatisticsImporter(hass, entry.runtime_data.hub, entry.runtime_data.devices)
+
+    async def phase_data(item_id, start, end, time_zone):
+        return rows
+
+    importer._hub = type("H", (), {"get_phase_data": staticmethod(phase_data)})()
+    await importer.async_run(importer_now)
+    await async_wait_recording_done(hass)
+
+    sid = "perific:energy_import_1743090273405"
+    last = await get_instance(hass).async_add_executor_job(
+        get_last_statistics, hass, 1, sid, True, {"state", "sum"}
+    )
+    assert last[sid][0]["state"] == 124913.0
+    assert last[sid][0]["sum"] == 3.0  # 10:00 is the baseline, then +1 per hour
+    # The importer reads it back the same way on its next run.
+    assert (await importer._recorder_get_last(sid))[2] == 3.0
