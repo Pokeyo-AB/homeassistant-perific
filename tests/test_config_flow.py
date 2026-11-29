@@ -581,3 +581,15 @@ async def test_an_error_keeps_what_was_entered(hass):
         result["flow_id"], {"apply_from": _today(2), "scale": 1.3, "offset": 0.4})
     defaults = {str(k): (k.description or {}).get("suggested_value") for k in result["data_schema"].schema}
     assert defaults["scale"] == 1.3 and defaults["offset"] == 0.4
+
+
+def test_every_config_field_has_a_description():
+    """quality scale config-flow: each field explains itself (data_description)."""
+    import json
+    import os
+
+    with open(os.path.join(os.path.dirname(__file__), "..", "translations", "en.json")) as f:
+        steps = json.load(f)["config"]["step"]
+    for name, step in steps.items():
+        for field in step.get("data", {}):
+            assert step.get("data_description", {}).get(field), f"{name}.{field}"

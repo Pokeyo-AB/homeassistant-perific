@@ -10,7 +10,7 @@ rules:
   common-modules: done  # coordinator.py, entity.py
   config-flow-test-coverage: done
   config-flow: done
-  dependency-transparency: done  # aiohttp, pydantic from PyPI
+  dependency-transparency: done  # pydantic from PyPI; aiohttp comes with Home Assistant
   docs-actions:
     status: exempt
     comment: No service actions.
@@ -71,6 +71,10 @@ rules:
   stale-devices: done  # removed from the registry when gone from the account
 
   # Platinum
-  async-dependency: done  # aiohttp
+  async-dependency:
+    status: done
+    comment: The Perific API client (perific/client.py) is asyncio, on aiohttp. It ships inside the integration, not as a separate PyPI library.
   inject-websession: done
-  strict-typing: done
+  strict-typing:
+    status: done
+    comment: mypy --strict in CI, including the bundled API client.

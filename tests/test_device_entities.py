@@ -233,6 +233,9 @@ def test_platforms_do_not_limit_parallel_updates():
 
 
 def test_metadata_sensor_values():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
     full = Device(id=1743090273405, name="Lastbalancer", type="Phase", mac="c0:5d:89:a9:1e:5c",
                   item_sub_type="EM2One", item_category="LocalPhysical", system_name="Hemma",
                   time_zone="Europe/Stockholm", creation_time="2025-03-27T15:44:33")
@@ -241,7 +244,7 @@ def test_metadata_sensor_values():
     expected = {"MacAddress": "c0:5d:89:a9:1e:5c", "ItemId": 1743090273405, "Name": "Lastbalancer",
                 "SystemName": "Hemma", "ItemType": "Phase", "ItemSubType": "EM2One",
                 "ItemCategory": "LocalPhysical", "TimeZone": "Europe/Stockholm",
-                "CreationTime": "2025-03-27T15:44:33"}
+                "CreationTime": datetime(2025, 3, 27, 15, 44, 33, tzinfo=ZoneInfo("Europe/Stockholm"))}
     for key, value in expected.items():
         [description] = [d for d in SENSOR_TYPES if d.key == key]
         assert PerificSensor(coordinator, full.id, description).native_value == value, key
@@ -278,3 +281,27 @@ def test_coordinator_device_lookup():
     assert _settings_dict('{"phase": {"voltage": 240}}') == {"phase": {"voltage": 240}}
     assert _settings_dict("not json") is None
     assert _settings_dict([1]) is None
+
+
+def test_created_is_a_timestamp():
+    from datetime import datetime
+
+    from homeassistant.components.sensor import SensorDeviceClass
+
+    device = Device(id=1743090273405, name="Lastbalancer", type="Phase",
+                    time_zone="Europe/Stockholm", creation_time="2025-03-27T15:44:33")
+    coordinator = _coordinator()
+    coordinator.get_device.return_value = device
+    [description] = [d for d in SENSOR_TYPES if d.key == "CreationTime"]
+    sensor = PerificSensor(coordinator, device.id, description)
+    assert sensor.device_class == SensorDeviceClass.TIMESTAMP
+    import asyncio
+
+    from homeassistant.util import dt as dt_util
+
+    asyncio.run(dt_util.async_get_time_zone("Europe/Stockholm"))  # what async_added_to_hass does
+    value = sensor.native_value
+    assert isinstance(value, datetime) and value.tzinfo is not None
+    assert value.isoformat() == "2025-03-27T15:44:33+01:00"
+    device.creation_time = "garbage"
+    assert sensor.native_value is None

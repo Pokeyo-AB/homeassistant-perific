@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -10,6 +12,7 @@ from homeassistant.components.sensor import (
 )
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -305,7 +308,7 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         PerificSensorEntityDescription(
         key=ATTR_CREATION_TIME,
         translation_key="creation_time",
-        device_class=None,
+        device_class=SensorDeviceClass.TIMESTAMP,
         state_class=None,
         native_unit_of_measurement=None,
         entity_category=EntityCategory.DIAGNOSTIC,
@@ -461,8 +464,27 @@ class PerificSensor(PerificEntity, SensorEntity):
             # keep them for devices that only report current.
             self._attr_entity_registry_enabled_default = False
        
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.entity_description.key == ATTR_CREATION_TIME and self.device.time_zone:
+            # Load the zone off the event loop; _created() then finds it cached.
+            await dt_util.async_get_time_zone(self.device.time_zone)
+
+    def _created(self) -> datetime | None:
+        """Creation time; Perific sends it in the device's local time."""
+        if not self.device.creation_time:
+            return None
+        try:
+            value = datetime.fromisoformat(self.device.creation_time)
+        except ValueError:
+            return None
+        if value.tzinfo is None:
+            zone = dt_util.get_time_zone(self.device.time_zone) if self.device.time_zone else None
+            value = value.replace(tzinfo=zone or dt_util.get_default_time_zone())
+        return value
+
     @property 
-    def native_value(self) -> float | str | None:
+    def native_value(self) -> float | str | datetime | None:
         """Return the state of the sensor."""
         key = self.entity_description.key
         # Device metadata-based sensors
@@ -483,7 +505,7 @@ class PerificSensor(PerificEntity, SensorEntity):
         if key == ATTR_TIME_ZONE:
             return getattr(self.device, "time_zone", None)
         if key == ATTR_CREATION_TIME:
-            return getattr(self.device, "creation_time", None)
+            return self._created()
 
         latest_data = self.coordinator.get_device_data(self.device.id)
         if not latest_data:

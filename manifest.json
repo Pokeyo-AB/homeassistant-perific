@@ -11,9 +11,9 @@
   "documentation": "https://github.com/Pokeyo-AB/homeassistant-perific",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/Pokeyo-AB/homeassistant-perific/issues",
-  "quality_scale": "bronze",
+  "quality_scale": "gold",
   "requirements": [
     "pydantic>=2.10.0"
   ],
-  "version": "1.7.0"
+  "version": "1.7.1"
 }
