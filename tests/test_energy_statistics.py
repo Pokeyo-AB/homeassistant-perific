@@ -167,6 +167,11 @@ def _importer(hub, last=None, chunk_days=7, store=None):
 
     imp = EnergyStatisticsImporter(None, hub, [DEVICE], get_last=get_last, add=add,
                                    chunk=timedelta(days=chunk_days), store=store)
+
+    async def no_pause(_seconds):
+        return None
+
+    imp._sleep = no_pause  # tests that check the pause replace it
     return imp, added
 
 
