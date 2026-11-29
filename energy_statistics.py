@@ -19,18 +19,26 @@ RESET_RATIO = 0.9
 
 
 def hourly_counter(
-    points: list[PhaseDataPoint], field: str, tz: ZoneInfo
+    points: list[PhaseDataPoint],
+    field: str,
+    tz: ZoneInfo,
+    window_start: datetime | None = None,
 ) -> list[tuple[datetime, float]]:
     """Return (hour start in UTC, counter) for points that carry `field`.
 
     Perific fills hours it has no data for with 0, so 0 counts as missing (the
     Perific web app skips zero readings the same way). Perific timestamps are local wall time without an offset. When clocks go
     back, the repeated hour comes twice with the same timestamp; the second
-    one is the later (standard time) hour.
+    one is the later (standard time) hour. When the fetch window starts at
+    that later hour (`window_start`), a lone repeated row is the later one.
     """
     result: list[tuple[datetime, float]] = []
     seen: set[datetime] = set()
     previous_naive: datetime | None = None
+    if window_start is not None:
+        local_start = window_start.astimezone(tz)
+        if local_start.fold == 1:
+            previous_naive = local_start.replace(tzinfo=None, fold=0)
     for point in points:
         naive = datetime.fromisoformat(point.ts)
         fold = 1 if naive == previous_naive else 0
@@ -199,7 +207,7 @@ class EnergyStatisticsImporter:
                 last_start, last_state, last_sum = state[kind]
                 counter = [
                     (start, value)
-                    for start, value in hourly_counter(points, field, tz)
+                    for start, value in hourly_counter(points, field, tz, chunk_start)
                     if last_start is None or start > last_start
                 ]
                 rows = build_rows(counter, last_state, last_sum, now)

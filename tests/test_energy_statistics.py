@@ -301,3 +301,38 @@ def test_unknown_time_zone_falls_back():
                            creation_time="2026-11-01T10:00:00", time_zone="W. Europe Standard Time")]
     asyncio.run(imp.async_run(NOW))
     assert [r["sum"] for r in added[0][1]] == [0.0, 1.0]
+
+
+def test_dst_repeated_hour_at_window_start():
+    # Hourly run fetching from 01:00 UTC on the DST-end night: the window starts at
+    # the second 02:00 (standard time), so a lone 02:00 row is that later hour.
+    points = [_p("2025-10-26T02:00:00", 3.0), _p("2025-10-26T03:00:00", 4.0)]
+    window_start = datetime(2025, 10, 26, 1, tzinfo=UTC)
+    starts = [s for s, _ in hourly_counter(points, "hwi", STHLM, window_start)]
+    assert starts == [datetime(2025, 10, 26, 1, tzinfo=UTC), datetime(2025, 10, 26, 2, tzinfo=UTC)]
+
+
+def test_hourly_run_across_dst_end_keeps_every_hour():
+    night = [("2025-10-26T01:00:00", 1.0, None), ("2025-10-26T02:00:00", 2.0, None),
+             ("2025-10-26T02:00:00", 3.0, None), ("2025-10-26T03:00:00", 4.0, None)]
+
+    class DstHub(FakeHub):
+        async def get_phase_data(self, item_id, start, end, time_zone):
+            self.calls.append((start, end))
+            s, e = datetime.fromisoformat(start), datetime.fromisoformat(end)
+            out, previous = [], None
+            for ts, hwi, _ in night:
+                naive = datetime.fromisoformat(ts)
+                fold = 1 if naive == previous else 0
+                previous = naive
+                when = naive.replace(tzinfo=STHLM, fold=fold)
+                if s <= when < e:
+                    out.append(PhaseDataPoint(ts=ts, data={"dv": 2, "hwi": hwi}))
+            return out
+
+    hub = DstHub([])
+    last = {"perific:energy_import_1": (datetime(2025, 10, 26, 0, tzinfo=UTC), 2.0, 1.0)}
+    imp, added = _importer(hub, last=last)
+    asyncio.run(imp.async_run(datetime(2025, 10, 26, 3, 5, tzinfo=UTC)))
+    starts = [r["start"] for r in added[0][1]]
+    assert starts == [datetime(2025, 10, 26, 1, tzinfo=UTC), datetime(2025, 10, 26, 2, tzinfo=UTC)]
