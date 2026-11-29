@@ -44,9 +44,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
             await hub.async_login(entry.data["username"], entry.data["password"])
         except InvalidAuth as err:
             # Home Assistant starts the re-authentication flow.
-            raise ConfigEntryAuthFailed("Perific rejected the username or password") from err
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="auth_failed"
+            ) from err
         except CannotConnect as err:
-            raise ConfigEntryNotReady(f"Perific cloud unreachable: {err}") from err
+            raise ConfigEntryNotReady(
+                translation_domain=DOMAIN, translation_key="cannot_connect"
+            ) from err
 
         entry.runtime_data = PerificCoordinator(hass, hub)
         await entry.runtime_data.async_config_entry_first_refresh()

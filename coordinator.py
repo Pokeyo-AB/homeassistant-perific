@@ -10,6 +10,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 _LOGGER = logging.getLogger(__name__)
 
+from .const import DOMAIN
 from .hub import Hub, InvalidAuth
 from .perific.client import AuthenticationError
 from .perific import LatestItemPackets, LatestPackets
@@ -79,9 +80,14 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         try:
             data = await self.hub.fetch_devices()
         except AuthenticationError as err:
-            raise ConfigEntryAuthFailed("Perific rejected the login") from err
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="auth_failed"
+            ) from err
         except Exception as err:  # noqa: BLE001
-            raise UpdateFailed(f"Could not fetch Perific devices: {err}") from err
+            _LOGGER.debug("Fetching Perific devices failed: %s", err)
+            raise UpdateFailed(
+                translation_domain=DOMAIN, translation_key="devices_unavailable"
+            ) from err
         self.devices = [device_from_item(item) for item in data]
         if not self.devices:
             _LOGGER.warning(
@@ -98,7 +104,9 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
             data = await self.hub.get_sensor_data()
         except InvalidAuth as err:
             # The password was changed: Home Assistant asks for the new one.
-            raise ConfigEntryAuthFailed("Perific rejected the stored password") from err
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="auth_failed"
+            ) from err
         except Exception as e:  # noqa: BLE001
             _LOGGER.debug("Perific poll failed: %s", e)
             data = None
@@ -111,7 +119,7 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
             and time.monotonic() - self._last_success < STALE_AFTER.total_seconds()
         ):
             return self.data
-        raise UpdateFailed("No data from the Perific cloud")
+        raise UpdateFailed(translation_domain=DOMAIN, translation_key="cloud_unavailable")
    
     def get_device(self, device_id: int) -> Device | None:
         """Get a device by its ID."""
