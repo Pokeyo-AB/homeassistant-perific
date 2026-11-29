@@ -214,15 +214,19 @@ def em1_settings(user_settings) -> tuple[float, float]:
     As the Perific app reads them: phase.voltage (230 if unset), and the
     multiply factor of the "1P" node when the phase type includes "1P".
     """
-    phase = (user_settings or {}).get("phase") or {}
-    voltage = phase.get("voltage")
-    voltage = voltage if isinstance(voltage, (int, float)) and voltage > 0 else NOMINAL_VOLTAGE
+    def number(value):
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+        return value if ok else None
+
+    phase = user_settings.get("phase") if isinstance(user_settings, dict) else None
+    if not isinstance(phase, dict):
+        return NOMINAL_VOLTAGE, 1
+    voltage = number(phase.get("voltage")) or NOMINAL_VOLTAGE
     l4_factor = 1
     if "1P" in str(phase.get("type") or ""):
-        node = next((n for n in phase.get("nodelist") or [] if n.get("type") == "1P"), None)
-        factor = node.get("multiplyfactor") if node else None
-        if isinstance(factor, (int, float)) and factor > 0:
-            l4_factor = factor
+        nodes = phase.get("nodelist") if isinstance(phase.get("nodelist"), list) else []
+        node = next((n for n in nodes if isinstance(n, dict) and n.get("type") == "1P"), None)
+        l4_factor = number(node.get("multiplyfactor") if node else None) or 1
     return voltage, l4_factor
 
 
@@ -251,11 +255,14 @@ def em1_hour_kwh(
     L4 (channel 4) is production, so it becomes export (times its factor).
     """
     if kind_key == "import":
-        if data.eyeemax and data.eyeemin:
-            delta = data.eyeemax[0] - data.eyeemin[0]
+        # A zero/empty optical counter means no optical sensor reading.
+        eye_max = (data.eyeemax or [None])[0]
+        eye_min = (data.eyeemin or [None])[0]
+        if eye_max and eye_min is not None:
+            delta = eye_max - eye_min
             return delta / 1000 / 3600 if delta >= 0 else None
-        phases = [_em1_phase_kwh(data, c, voltage) for c in range(3)]
-        return None if any(p is None for p in phases) else sum(phases)
+        phases = [p for p in (_em1_phase_kwh(data, c, voltage) for c in range(3)) if p is not None]
+        return sum(phases) if phases else None
     if kind_key == "export":
         l4 = _em1_phase_kwh(data, 3, voltage)
         return None if l4 is None else l4 * l4_factor
@@ -265,6 +272,14 @@ def em1_hour_kwh(
 
 
 LastRow = tuple[datetime, float, float] | None
+
+
+def _mark_key(kind: Kind, item_id: int) -> str:
+    """Scan-mark key. EM1 statistics have their own: 1.4.0 scanned EM1
+    devices with the counter statistics, found nothing and stored marks
+    under the plain ids, which must not stop the EM1 backfill."""
+    sid = statistic_id(kind.key, item_id)
+    return f"{sid}@em1" if kind.field == "em1" else sid
 
 
 def statistic_id(kind: str, item_id: int) -> str:
@@ -376,7 +391,7 @@ class EnergyStatisticsImporter:
             state[kind.key] = list(last) if last else [None, None, None]
             has_stored_rows = bool(last and last[0] is not None)
             start = last[0] + HOUR if has_stored_rows else first_hour
-            mark = scanned.get(sid)
+            mark = scanned.get(_mark_key(kind, device.id))
             # The scan mark (kept a day behind) skips history that was already
             # scanned, so a statistic the device never reports or stopped
             # reporting is not refetched every hour. It is ignored when it is in
@@ -414,7 +429,7 @@ class EnergyStatisticsImporter:
             # newest hours is still picked up by the next runs.
             reached = min(chunk_start, complete_until - SCAN_LOOKBACK)
             for kind in kinds:
-                scanned[statistic_id(kind.key, device.id)] = reached
+                scanned[_mark_key(kind, device.id)] = reached
             await self._save_scanned()
 
     def _add_kind(self, device, kind: Kind, state, points, tz, chunk_start, now) -> bool:

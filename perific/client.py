@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from typing import Optional, List
+from typing import Any, Optional, List
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -21,7 +21,9 @@ class Item(BaseModel):
     creation_time: str = Field(alias="CreationTime")
     # Device settings from the Perific app (a dict, or a JSON string); on
     # first-generation devices: phase.voltage and phase.nodelist[].multiplyfactor.
-    user_settings: dict | str | None = Field(default=None, alias="UserSettings")
+    # Any shape is accepted here (coordinator keeps only a dict) so one odd value
+    # cannot fail the whole account overview.
+    user_settings: Any = Field(default=None, alias="UserSettings")
     
 class AccountOverviewResponse(BaseModel):
     items: list[Item] = Field(alias="Items")
@@ -41,9 +43,9 @@ class ItemPacketData(BaseModel):
     hwpo: Optional[List[float]] = Field(default=None, alias="hwpo")
     # First-generation optical sensor on the meter's LED: energy counter in
     # watt-seconds (min/max over the period) and power in W.
-    eyeemin: Optional[List[float]] = Field(default=None, alias="eyeemin")
-    eyeemax: Optional[List[float]] = Field(default=None, alias="eyeemax")
-    eyepavg: Optional[List[float]] = Field(default=None, alias="eyepavg")
+    eyeemin: Optional[List[Optional[float]]] = Field(default=None, alias="eyeemin")
+    eyeemax: Optional[List[Optional[float]]] = Field(default=None, alias="eyeemax")
+    eyepavg: Optional[List[Optional[float]]] = Field(default=None, alias="eyepavg")
     # himin: Optional[List[float]] = Field(alias="himin")
     # himax: Optional[List[float]] = Field(alias="himax")
 

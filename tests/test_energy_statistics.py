@@ -583,3 +583,66 @@ def test_device_keeps_user_settings():
                 ItemType="Phase", ItemSubType="CurrentSensor", MacAddress="aa:bb", TimeZone="Europe/Stockholm",
                 CreationTime="2025-01-01T00:00:00", UserSettings={"phase": {"voltage": 240}})
     assert device_from_item(item).user_settings == {"phase": {"voltage": 240}}
+
+
+# --- EM1 review fixes ---
+
+def _em1_hub():
+    hub = FakeHub([])
+
+    async def em1_rows(item_id, start, end, time_zone):
+        hub.calls.append((start, end))
+        s, e = datetime.fromisoformat(start), datetime.fromisoformat(end)
+        out = []
+        for day in range(1, 20):
+            ts = f"2026-11-{day:02d}T10:00:00"
+            if s <= datetime.fromisoformat(ts).replace(tzinfo=STHLM) < e:
+                out.append(PhaseDataPoint(ts=ts, data={"iavg": [1.0, 1.0, 1.0, 0.0]}))
+        return out
+
+    hub.get_phase_data = em1_rows
+    return hub
+
+
+def test_em1_upgrade_ignores_old_scan_marks():
+    # 1.4.0 scanned EM1 devices with the meter-counter statistics, found nothing
+    # and stored marks a day behind. The EM1 statistics must still backfill.
+    now = datetime(2026, 11, 20, 15, 30, tzinfo=UTC)
+    old_marks = {sid: "2026-11-19T15:00:00+00:00" for sid in (
+        "perific:energy_import_1", "perific:energy_export_1", "perific:energy_import_l1_1",
+        "perific:energy_import_l2_1", "perific:energy_import_l3_1")}
+    imp, added = _importer(_em1_hub(), store=FakeStore({"scanned_to": old_marks}))
+    imp._devices = [Device(id=1, name="Effektvakt", type="Phase", item_sub_type="CurrentSensor",
+                           creation_time="2026-11-01T00:00:00", time_zone="Europe/Stockholm")]
+    asyncio.run(imp.async_run(now))
+    first = min(r["start"] for m, r_list in added if m["statistic_id"] == "perific:energy_import_l1_1"
+                for r in r_list)
+    assert first == datetime(2026, 11, 1, 9, tzinfo=UTC)
+
+
+def test_em1_zero_optical_fields_do_not_hide_current_estimate():
+    d = _data(iavg=[5.0, 5.0, 5.0], eyeemin=[0.0], eyeemax=[0.0])
+    assert round(em1_hour_kwh(d, "import"), 6) == 3.45
+
+
+def test_em1_import_sums_available_phases():
+    assert round(em1_hour_kwh(_data(iavg=[2.0]), "import"), 6) == 0.46
+
+
+def test_odd_payload_shapes_do_not_break_parsing():
+    from perific_integration.perific.client import Item
+
+    item = Item(ItemId=1, Name="X", SystemName=None, ItemCategory="c", ItemType="Phase",
+                ItemSubType="CurrentSensor", MacAddress="m", TimeZone="Europe/Stockholm",
+                CreationTime="2025-01-01T00:00:00", UserSettings=[])
+    assert item is not None
+    d = _data(iavg=[1.0, 1.0, 1.0], eyeemin=[None], eyeemax=[None])
+    assert round(em1_hour_kwh(d, "import"), 6) == 0.69
+
+
+def test_em1_settings_tolerate_bad_shapes():
+    from perific_integration.energy_statistics import em1_settings
+
+    assert em1_settings({"phase": "3P"}) == (230.0, 1)
+    assert em1_settings({"phase": {"type": "3P+1P", "voltage": True, "nodelist": ["x", None]}}) == (230.0, 1)
+    assert em1_settings('{"phase": {"voltage": 240}}') == (230.0, 1)  # not parsed here
