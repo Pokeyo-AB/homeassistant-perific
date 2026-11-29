@@ -241,6 +241,23 @@ async def test_password_rejected_while_running_starts_reauth(hass):
 
 # --- calibration options ---
 
+def _today(days=0):
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    return (dt_util.now().date() + timedelta(days=days)).isoformat()
+
+
+def _effektvakt():
+    from custom_components.perific.coordinator import Device
+
+    return Device(id=7, name="Effektvakt", type="Phase", item_sub_type="CurrentSensor",
+                  creation_time="2025-03-27T15:44:33")
+
+
+
+
 def _entry_with_devices(hass, devices):
     entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
                             data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
@@ -258,16 +275,15 @@ def _entry_with_devices(hass, devices):
 async def test_calibration_options_for_a_first_generation_device(hass):
     from custom_components.perific.coordinator import Device
 
-    entry = _entry_with_devices(hass, [Device(id=7, name="Effektvakt", type="Phase",
-                                              item_sub_type="CurrentSensor")])
+    entry = _entry_with_devices(hass, [_effektvakt()])
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "calibrate"
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"scale": 1.077, "offset": 0.677}
+        result["flow_id"], {"apply_from": _today(), "scale": 1.077, "offset": 0.677}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options["calibration"] == {"7": {"scale": 1.077, "offset": 0.677}}
+    assert entry.options["calibration"] == {"7": [{"from": _today(), "scale": 1.077, "offset": 0.677}]}
 
 
 async def test_no_calibration_for_meter_counter_devices(hass):
@@ -328,8 +344,9 @@ async def test_calibration_picks_a_device_when_there_are_several(hass):
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"device": "8"})
     assert result["step_id"] == "calibrate"
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"scale": 1.2, "offset": 0.1})
-    assert entry.options["calibration"] == {"8": {"scale": 1.2, "offset": 0.1}}
+        result["flow_id"], {"apply_from": "2020-01-01", "scale": 1.2, "offset": 0.1})
+    # A date before the device's first data means from the beginning.
+    assert entry.options["calibration"] == {"8": [{"from": None, "scale": 1.2, "offset": 0.1}]}
 
 
 @pytest.mark.parametrize(("error", "reason"), [("CannotConnect", "cannot_connect"), ("RuntimeError", "unknown")])
@@ -459,3 +476,87 @@ async def test_reconfigure_wrong_password_shows_error(hass):
             result["flow_id"], {CONF_USERNAME: "me@example.se", CONF_PASSWORD: "bad"}
         )
     assert result["errors"] == {"base": "invalid_auth"}
+
+
+
+# --- calibration periods (#18) ---
+
+async def _open_calibrate(hass, entry):
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    if result["type"] is FlowResultType.MENU:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"next_step_id": "calibrate"})
+    return result
+
+
+def _with_periods(hass, periods):
+    entry = _entry_with_devices(hass, [_effektvakt()])
+    hass.config_entries.async_update_entry(entry, options={"calibration": {"7": periods}})
+    return entry
+
+
+async def test_calibration_from_a_date_is_added_as_a_period(hass):
+    entry = _with_periods(hass, [{"from": None, "scale": 0.93, "offset": 0.5}])
+    result = await _open_calibrate(hass, entry)
+    assert result["step_id"] == "calibrate"
+    # The form shows the periods so far.
+    assert "0.93" in result["description_placeholders"]["periods"]
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {"apply_from": "2026-10-01", "scale": 1.0769, "offset": 0.6772})
+    assert entry.options["calibration"]["7"] == [
+        {"from": None, "scale": 0.93, "offset": 0.5},
+        {"from": "2026-10-01", "scale": 1.0769, "offset": 0.6772},
+    ]
+
+
+async def test_same_date_replaces_the_period(hass):
+    entry = _with_periods(hass, [{"from": "2026-10-01", "scale": 1.0, "offset": 0.0}])
+    result = await _open_calibrate(hass, entry)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {"apply_from": "2026-10-01", "scale": 1.1, "offset": 0.2})
+    assert entry.options["calibration"]["7"] == [{"from": "2026-10-01", "scale": 1.1, "offset": 0.2}]
+
+
+async def test_old_single_calibration_is_kept_as_the_first_period(hass):
+    entry = _with_periods(hass, {"scale": 1.077, "offset": 0.677})
+    result = await _open_calibrate(hass, entry)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {"apply_from": _today(), "scale": 1.1, "offset": 0.7})
+    assert entry.options["calibration"]["7"] == [
+        {"from": None, "scale": 1.077, "offset": 0.677},
+        {"from": _today(), "scale": 1.1, "offset": 0.7},
+    ]
+
+
+async def test_calibration_cannot_start_in_the_future(hass):
+    entry = _entry_with_devices(hass, [_effektvakt()])
+    result = await _open_calibrate(hass, entry)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"apply_from": _today(2), "scale": 1.1, "offset": 0.0})
+    assert result["errors"] == {"apply_from": "future_date"}
+
+
+async def test_a_period_can_be_removed(hass):
+    entry = _with_periods(hass, [{"from": None, "scale": 0.93, "offset": 0.5},
+                                 {"from": "2026-10-01", "scale": 1.0769, "offset": 0.6772}])
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["calibrate", "remove"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "remove"})
+    assert result["step_id"] == "remove"
+    await hass.config_entries.options.async_configure(result["flow_id"], {"periods": ["2026-10-01"]})
+    assert entry.options["calibration"]["7"] == [{"from": None, "scale": 0.93, "offset": 0.5}]
+
+
+def test_calibration_translations_are_complete():
+    import json
+    import os
+
+    with open(os.path.join(os.path.dirname(__file__), "..", "translations", "en.json")) as f:
+        options = json.load(f)["options"]
+    assert options["step"]["calibrate"]["data"]["apply_from"]
+    assert options["step"]["menu"]["menu_options"]["calibrate"]
+    assert options["step"]["menu"]["menu_options"]["remove"]
+    assert options["step"]["remove"]["data"]["periods"]
+    assert options["error"]["future_date"]

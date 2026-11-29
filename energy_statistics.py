@@ -7,7 +7,8 @@ import Home Assistant, so they can be tested on their own.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from collections.abc import Mapping
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
@@ -324,6 +325,55 @@ def em1_hour_kwh(
 
 LastRow = tuple[datetime, float | None, float | None] | None
 
+# A calibration period: (local date it applies from, or None for the very
+# beginning; scale; offset).
+Period = tuple[str | None, float, float]
+
+
+def calibration_periods(raw: Any) -> list[Period]:
+    """A device's calibration periods from the options, oldest first.
+
+    Before 1.8 a device had one calibration ({"scale", "offset"}); it is the
+    period from the beginning. Bad entries are skipped.
+    """
+    if isinstance(raw, Mapping):
+        raw = [{"from": None, **raw}]
+    if not isinstance(raw, list):
+        return []
+    periods: dict[str | None, Period] = {}
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        start = item.get("from")
+        try:
+            if start is not None:
+                start = date.fromisoformat(str(start)).isoformat()
+            period = (start, float(item.get("scale", 1.0)), float(item.get("offset", 0.0)))
+        except (TypeError, ValueError):
+            continue
+        periods[start] = period
+    return sorted(periods.values(), key=lambda p: "" if p[0] is None else p[0])
+
+
+def _as_calibration(scale: float, offset: float) -> tuple[float, float] | None:
+    return None if (scale, offset) == (1.0, 0.0) else (scale, offset)
+
+
+def _last_row(row: Mapping[str, Any]) -> LastRow:
+    """(start, state, sum) of a recorder statistics row."""
+    start: Any = row["start"]
+    if isinstance(start, (int, float)):  # a timestamp in newer Home Assistant
+        start = datetime.fromtimestamp(start, timezone.utc)
+    return start, row.get("state"), row.get("sum")
+
+
+def _period_start(start: str | None, tz: ZoneInfo) -> datetime | None:
+    """UTC start of a period: local midnight of its date."""
+    if start is None:
+        return None
+    local = datetime.combine(date.fromisoformat(start), datetime.min.time(), tzinfo=tz)
+    return local.astimezone(timezone.utc)
+
 
 def _mark_key(kind: Kind, item_id: int) -> str:
     """Scan-mark key. EM1 statistics have their own: 1.4.0 scanned EM1
@@ -367,6 +417,7 @@ class EnergyStatisticsImporter:
         hub: Hub,
         devices: list[Device] | Callable[[], list[Device]],
         get_last: Callable[[str], Awaitable[LastRow]] | None = None,
+        get_before: Callable[[str, datetime], Awaitable[LastRow]] | None = None,
         add: Callable[[dict[str, Any], list[dict[str, Any]]], None] | None = None,
         chunk: timedelta = timedelta(days=7),
         store: Store[dict[str, Any]] | None = None,
@@ -377,6 +428,8 @@ class EnergyStatisticsImporter:
         self._hub = hub
         self._devices = devices
         self._get_last = get_last or self._recorder_get_last
+        # The last stored row before a time: the base for a partial rebuild.
+        self._get_before = get_before or self._recorder_get_before
         self._add = add or self._recorder_add
         self._chunk = chunk
         self._lock = asyncio.Lock()
@@ -389,8 +442,11 @@ class EnergyStatisticsImporter:
         # Statistics that have had rows imported; one of these with no stored
         # rows was deleted by the user and is rebuilt from the start.
         self._has_rows: set[str] = set()
-        # device id (str) -> {"scale": float, "offset": float}, from the options.
+        # device id (str) -> calibration periods (see calibration_periods), from the options.
         self._calibration = calibration or {}
+        # device id (str) -> the calibration periods its stored history was
+        # calculated with; a difference rebuilds from the earliest changed date.
+        self._applied: dict[str, list[Period]] = {}
         self._clear = clear or self._recorder_clear
         # device id (str) -> how its EM1 statistics were last calculated.
         self._em1_signature: dict[str, str] = {}
@@ -406,6 +462,11 @@ class EnergyStatisticsImporter:
                     _LOGGER.debug("Ignoring bad scan mark %r for %s", ts, sid)
             self._has_rows = set(data.get("has_rows") or [])
             self._em1_signature = dict(data.get("em1_signature") or {})
+            self._applied = {
+                k: calibration_periods([{"from": p[0], "scale": p[1], "offset": p[2]} for p in v])
+                for k, v in (data.get("em1_calibration") or {}).items()
+                if isinstance(v, list)
+            }
         return self._scanned_to
 
     async def _save_scanned(self) -> None:
@@ -415,6 +476,7 @@ class EnergyStatisticsImporter:
                     "scanned_to": {sid: ts.isoformat() for sid, ts in self._scanned_to.items()},
                     "has_rows": sorted(self._has_rows),
                     "em1_signature": self._em1_signature,
+                    "em1_calibration": {k: [list(p) for p in v] for k, v in self._applied.items()},
                 }
             )
 
@@ -455,8 +517,20 @@ class EnergyStatisticsImporter:
             else None
         )
         rebuilt = pending_rebuild is not None
+        periods = self._periods(device)
+        rebuild_from = (
+            None if em1_args is None or rebuilt
+            else self._calibration_change(device, periods, tz, first_hour)
+        )
         for kind in kinds:
             sid = statistic_id(kind.key, device.id)
+            if rebuild_from is not None:
+                # New calibration from a date: continue from the stored row
+                # before it and overwrite the hours after; older rows stay.
+                before = await self._get_before(sid, rebuild_from)
+                state[kind.key] = list(before) if before else [None, None, None]
+                starts.append(rebuild_from)
+                continue
             last = None if rebuilt else await self._get_last(sid)
             state[kind.key] = list(last) if last else [None, None, None]
             has_stored_rows = bool(last and last[0] is not None)
@@ -499,6 +573,13 @@ class EnergyStatisticsImporter:
                 chunk_start = chunk_end
             if pending_rebuild is not None:  # nothing to fetch: just clear
                 self._finish_rebuild(device, *pending_rebuild)
+            if em1_args is not None:
+                if rebuild_from is not None:
+                    _LOGGER.info(
+                        "Recalculated the energy history of %s from %s (new calibration)",
+                        device.name, rebuild_from.astimezone(tz).date(),
+                    )
+                self._applied[str(device.id)] = periods
         finally:
             # Keep the mark a day behind, so data Perific delivers late for the
             # newest hours is still picked up by the next runs.
@@ -521,15 +602,7 @@ class EnergyStatisticsImporter:
         last_start, last_state, last_sum = state[kind.key]
         is_counter = kind.index is None and kind.field != "em1"
         if kind.field == "em1":
-            em1_args = self._em1_args(device)
-            values = [
-                (start, v)
-                for start, v in _hourly_values(
-                    points, tz, chunk_start,
-                    lambda d: em1_hour_kwh(d, kind.key, **em1_args),
-                )
-                if v >= 0
-            ]
+            values = self._em1_values(device, kind, points, tz, chunk_start)
         elif kind.index is None:
             values = hourly_counter(points, kind.field, tz, chunk_start)
         else:
@@ -546,14 +619,57 @@ class EnergyStatisticsImporter:
         state[kind.key] = [last["start"], last.get("state"), last["sum"]]
         return True
 
+    def _em1_values(
+        self,
+        device: Device,
+        kind: Kind,
+        points: list[PhaseDataPoint],
+        tz: ZoneInfo,
+        chunk_start: datetime,
+    ) -> list[tuple[datetime, float]]:
+        """Hourly EM1 values, each hour with the calibration in effect then."""
+        args = self._em1_args(device)
+        periods = self._periods(device) or [(None, 1.0, 0.0)]
+        bounds = [_period_start(p[0], tz) for p in periods]
+        values: list[tuple[datetime, float]] = []
+        for i, (_, scale, offset) in enumerate(periods):
+            begin, end = bounds[i], bounds[i + 1] if i + 1 < len(bounds) else None
+            calibration = _as_calibration(scale, offset)
+
+            def value_of(
+                d: ItemPacketData, calibration: tuple[float, float] | None = calibration
+            ) -> float | None:
+                return em1_hour_kwh(d, kind.key, calibration=calibration, **args)
+
+            values.extend(
+                (start, v)
+                for start, v in _hourly_values(points, tz, chunk_start, value_of)
+                if v >= 0
+                and (begin is None or start >= begin)
+                and (end is None or start < end)
+            )
+        return sorted(values)
+
     def _em1_args(self, device: Device) -> dict[str, Any]:
-        """Settings and calibration for em1_hour_kwh."""
+        """Device settings for em1_hour_kwh (calibration comes per period)."""
         voltage, l4_factor, has_production = em1_settings(getattr(device, "user_settings", None))
-        cal = self._calibration.get(str(device.id)) or {}
-        scale, offset = float(cal.get("scale", 1.0)), float(cal.get("offset", 0.0))
-        calibration = None if (scale, offset) == (1.0, 0.0) else (scale, offset)
-        return {"voltage": voltage, "l4_factor": l4_factor,
-                "has_production": has_production, "calibration": calibration}
+        return {"voltage": voltage, "l4_factor": l4_factor, "has_production": has_production}
+
+    def _periods(self, device: Device) -> list[Period]:
+        return calibration_periods(self._calibration.get(str(device.id)))
+
+    def _calibration_change(
+        self, device: Device, periods: list[Period], tz: ZoneInfo, first_hour: datetime
+    ) -> datetime | None:
+        """Where a changed calibration needs the history recalculated, or None."""
+        applied = self._applied.get(str(device.id))
+        if applied is None or applied == periods:
+            if applied is None:
+                self._applied[str(device.id)] = periods
+            return None
+        changed = set(applied) ^ set(periods)
+        starts = [_period_start(p[0], tz) or first_hour for p in changed]
+        return max(min(starts), first_hour)
 
     def _rebuild_if_changed(
         self,
@@ -570,7 +686,16 @@ class EnergyStatisticsImporter:
         (statistic ids, signature) to clear once Perific answers, or None.
         """
         signature = f"v{EM1_METHOD_VERSION}:{sorted(em1_args.items())}"
-        if self._em1_signature.get(str(device.id)) == signature:
+        stored = self._em1_signature.get(str(device.id))
+        if stored == signature:
+            return None
+        # Before 1.8 the signature held the (single) calibration as well.
+        periods = self._periods(device)
+        legacy = periods[0] if len(periods) == 1 and periods[0][0] is None else (None, 1.0, 0.0)
+        legacy_args = {**em1_args, "calibration": _as_calibration(legacy[1], legacy[2])}
+        if stored == f"v{EM1_METHOD_VERSION}:{sorted(legacy_args.items())}":
+            self._em1_signature[str(device.id)] = signature
+            self._applied[str(device.id)] = periods
             return None
         sids = [statistic_id(kind.key, device.id) for kind in kinds]
         for kind, sid in zip(kinds, sids):
@@ -582,6 +707,7 @@ class EnergyStatisticsImporter:
         """Clear the old rows (the recorder runs this before the new ones)."""
         self._clear(sids)
         self._em1_signature[str(device.id)] = signature
+        self._applied[str(device.id)] = self._periods(device)
         _LOGGER.info("Rebuilding the energy history of %s (calculation changed)", device.name)
 
     def _recorder_clear(self, statistic_ids: list[str]) -> None:
@@ -622,11 +748,22 @@ class EnergyStatisticsImporter:
         rows = result.get(sid)
         if not rows:
             return None
-        row = rows[0]
-        start: Any = row["start"]
-        if isinstance(start, (int, float)):
-            start = datetime.fromtimestamp(start, timezone.utc)
-        return start, row.get("state"), row.get("sum")
+        return _last_row(rows[0])
+
+    async def _recorder_get_before(self, sid: str, when: datetime) -> LastRow:
+        """The last stored hour before `when`, looking further back if needed."""
+        from homeassistant.components.recorder import get_instance  # type: ignore[attr-defined]  # exported at runtime
+        from homeassistant.components.recorder.statistics import statistics_during_period
+
+        for back in (timedelta(days=2), timedelta(days=40), timedelta(days=3650)):
+            result = await get_instance(self._hass).async_add_executor_job(
+                statistics_during_period,
+                self._hass, when - back, when, {sid}, "hour", None, {"state", "sum"},
+            )
+            rows = result.get(sid)
+            if rows:
+                return _last_row(rows[-1])
+        return None
 
     def _recorder_add(self, metadata: dict[str, Any], rows: list[dict[str, Any]]) -> None:
         from homeassistant.components.recorder.statistics import (

@@ -111,15 +111,28 @@ services → Perific → Configure** and set, per device:
 calibrated kWh per hour = **scale** × estimate − **offset**
 
 For example, one user's fit was scale 1.077 and offset 0.677 kWh per hour, which
-landed within 1 % of the meter. The phases L1–L3 are scaled in proportion. Saving
-rebuilds the device's energy history with the new values. Devices with an optical
-sensor measure the meter's real energy and are not offered calibration.
+landed within 1 % of the meter. The phases L1–L3 are scaled in proportion. Devices
+with an optical sensor measure the meter's real energy and are not offered
+calibration.
+
+Each calibration applies **from a date** (*Apply from*, default today):
+
+- **Today**: new hours use the new values; history stays as it is.
+- **A past date**: the history is recalculated from that date; earlier hours keep
+  their values. Nothing is deleted.
+- **On or before the device's first day** (shown in the form): all history is
+  recalculated. This is what a first calibration usually wants.
+
+A calibration with the same date replaces it, and **Configure → Remove
+calibrations** removes one (its hours are recalculated with the one before).
+A calibration saved before 1.8 counts as one from the beginning; upgrading does
+not recalculate anything.
 
 Keep in mind:
 - The fit can drift over months (one user saw the same calibration read 5–7 % low
   on year-old history while matching the last months within 1 %). Re-fit it now
-  and then against recent meter data; saving rebuilds the whole history with the
-  new values, so pick a fit that suits the period you care about most.
+  and then against recent meter data and save it from today, or from the start
+  of the period you fitted, so older periods keep their own fit.
 - With an offset, hours whose estimate is below offset ÷ scale import as 0 kWh,
   so a small night-time base load can disappear; check the fit against your
   meter at low load too.
