@@ -7,6 +7,7 @@ import logging
 from typing import Any
 from pydantic import BaseModel
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
@@ -24,6 +25,9 @@ from .perific import Item, LatestItemPackets, LatestPackets
 STALE_AFTER = timedelta(minutes=3)
 # How often the account's device list is checked for added or removed devices.
 DEVICE_REFRESH = timedelta(hours=1)
+# How long a device must be missing from the account before it is removed
+# (a single incomplete answer must not cost the user their entity settings).
+STALE_DEVICE_AFTER = timedelta(hours=24)
 
 
 class Device(BaseModel):
@@ -68,10 +72,11 @@ def device_from_item(item: Item) -> Device:
 class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
     """Class to manage fetching Perific data."""
 
-    def __init__(self, hass: HomeAssistant, hub: Hub) -> None:
+    def __init__(self, hass: HomeAssistant, hub: Hub, entry: ConfigEntry) -> None:
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name="Perific Coordinator",
             update_interval=timedelta(seconds=10),
             setup_method=self.setup,
@@ -81,12 +86,14 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         self.devices: list[Device] = []
         self._last_success: float | None = None  # time.monotonic()
         self._devices_checked: float | None = None  # time.monotonic()
+        # Registry device id -> time.monotonic() it was first seen missing.
+        self._missing_since: dict[str, float] = {}
 
     async def setup(self) -> None:
         """Device list; a failure makes Home Assistant retry the setup."""
         try:
             data = await self.hub.fetch_devices()
-        except AuthenticationError as err:
+        except (AuthenticationError, InvalidAuth) as err:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="auth_failed"
             ) from err
@@ -118,23 +125,39 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
             _LOGGER.debug("Checking the Perific device list failed: %s", err)
             return
         devices = [device_from_item(item) for item in items]
-        if not devices or devices == self.devices:
+        if not devices:
             return
-        self.devices = devices
+        if devices != self.devices:
+            self.devices = devices
+        # Also when unchanged: a device missing for long enough is removed now.
         self._remove_stale_devices()
 
     def _remove_stale_devices(self) -> None:
-        """Remove devices of this entry that are no longer on the account."""
-        entry = getattr(self, "config_entry", None)
+        """Remove devices that have been missing from the account for a day.
+
+        Called at setup and at every device-list check. The clock starts when
+        a device is first seen missing and resets when it shows up again (or
+        when Home Assistant restarts), so only a device that is really gone is
+        removed, with its entities.
+        """
+        entry = self.config_entry
         if entry is None or not self.devices:
             return
         current = {str(d.id) for d in self.devices}
         registry = dr.async_get(self.hass)
+        now = time.monotonic()
+        missing: set[str] = set()
         for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
             ids = {str(i[1]) for i in device.identifiers if i[0] == DOMAIN}
-            if ids and not ids & current:
+            if not ids or ids & current:
+                continue
+            missing.add(device.id)
+            since = self._missing_since.setdefault(device.id, now)
+            if now - since >= STALE_DEVICE_AFTER.total_seconds():
                 _LOGGER.info("Removing %s: no longer on the Perific account", device.name)
                 registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+                missing.discard(device.id)
+        self._missing_since = {k: v for k, v in self._missing_since.items() if k in missing}
 
     async def update(self) -> list[LatestItemPackets]:
         """Latest packets; a short cloud hiccup keeps the previous data.

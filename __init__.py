@@ -54,7 +54,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
                 translation_domain=DOMAIN, translation_key="cannot_connect"
             ) from err
 
-        entry.runtime_data = PerificCoordinator(hass, hub)
+        entry.runtime_data = PerificCoordinator(hass, hub, entry)
         await entry.runtime_data.async_config_entry_first_refresh()
 
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
@@ -118,7 +118,10 @@ async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: ConfigEntry, device_entry: DeviceEntry
 ) -> bool:
     """Allow deleting a device only once it is no longer on the Perific account."""
-    current = {str(d.id) for d in getattr(getattr(entry, "runtime_data", None), "devices", [])}
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is None:
+        return False  # not loaded: we cannot tell whether it is still on the account
+    current = {str(d.id) for d in coordinator.devices}
     ids = {str(i[1]) for i in device_entry.identifiers if i[0] == DOMAIN}
     return not ids & current
 

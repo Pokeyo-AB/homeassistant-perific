@@ -124,7 +124,11 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[no-redef]  # name i
             self._abort_if_unique_id_mismatch(reason="wrong_account")
             errors = await _login_errors(self.hass, user_input)
             if not errors:
-                return self.async_update_reload_and_abort(entry, data=user_input)
+                return self.async_update_reload_and_abort(
+                    entry,
+                    title=f"Perific Cloud ({user_input[CONF_USERNAME]})",
+                    data=user_input,
+                )
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(

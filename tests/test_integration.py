@@ -34,8 +34,16 @@ PACKETS = LatestItemPackets(**{"ItemId": 1743090273405, "LatestPackets": {
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(recorder_mock, enable_custom_integrations):
+async def auto_enable_custom_integrations(recorder_mock, enable_custom_integrations, hass):
     yield
+    # Shut down in Home Assistant's order: unload the entry (cancels the energy
+    # import) and let the recorder finish its queries before it is closed, or
+    # a statistics read can race the recorder's connection close.
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
 
 
 async def _setup(hass, phase_rows=None):
@@ -138,12 +146,82 @@ async def test_new_device_gets_entities_without_reload(hass):
     assert "Garage Current L1" in names
 
 
-async def test_removed_device_disappears(hass):
+def _later(hours):
+    """time.monotonic() as if `hours` had passed."""
+    import time as _time
+
+    real = _time.monotonic
+    return patch("custom_components.perific.coordinator.time.monotonic",
+                 side_effect=lambda: real() + hours * 3600)
+
+
+async def test_device_missing_once_is_kept(hass):
+    """A device absent from one answer (glitch, moved between systems) stays."""
     entry = await _setup(hass)
     await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
     await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+    assert _device(hass, 1743090273405) is not None
+    with _later(12):
+        await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+    assert _device(hass, 1743090273405) is not None
+
+
+async def test_device_missing_for_a_day_is_removed(hass):
+    entry = await _setup(hass)
+    await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
+    await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+    with _later(25):
+        await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
     assert _device(hass, 1743090273405) is None
     assert _device(hass, 1800000000002) is not None
+
+
+async def test_device_back_after_removal_gets_entities_again(hass):
+    entry = await _setup(hass)
+    await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
+    await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+    with _later(25):
+        await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+        assert _device(hass, 1743090273405) is None
+        await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
+    assert _device(hass, 1743090273405) is not None
+    names = {s.attributes.get("friendly_name") for s in hass.states.async_all()}
+    assert "Lastbalancer Current L1" in names
+
+
+async def test_device_back_within_the_grace_period_is_not_removed_later(hass):
+    entry = await _setup(hass)
+    await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
+    await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+    await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
+    with _later(25):
+        await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+    assert _device(hass, 1743090273405) is not None
+
+
+async def test_devices_cannot_be_deleted_while_not_loaded(hass):
+    from custom_components.perific import async_remove_config_entry_device
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="x", data={CONF_USERNAME: "x", CONF_PASSWORD: "y"})
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, 42)}, name="Unknown")
+    assert await async_remove_config_entry_device(hass, entry, device) is False
+
+
+async def test_rejected_relogin_during_setup_starts_reauth(hass):
+    from custom_components.perific.hub import InvalidAuth
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    with patch(f"{HUB}.async_login", return_value=None), patch(
+        f"{HUB}.fetch_devices", side_effect=InvalidAuth("x")
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert any(f["context"]["source"] == "reauth" for f in hass.config_entries.flow.async_progress())
 
 
 async def test_empty_device_list_removes_nothing(hass):

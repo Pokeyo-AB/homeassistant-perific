@@ -434,6 +434,7 @@ async def test_reconfigure_updates_credentials(hass):
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert entry.data == {CONF_USERNAME: "Me@Example.se", CONF_PASSWORD: "new"}
+    assert entry.title == "Perific Cloud (Me@Example.se)"
 
 
 async def test_reconfigure_to_another_account_is_refused(hass):
