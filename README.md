@@ -38,6 +38,27 @@ git clone https://github.com/Pokeyo-AB/homeassistant-perific.git homeassistant-p
 
 ---
 
+## Energy dashboard
+
+The integration copies the meter's own kWh counter into Home Assistant's
+long-term statistics, hour by hour:
+
+- `Perific <device> energy import` (`perific:energy_import_<item id>`)
+- `Perific <device> energy export` (`perific:energy_export_<item id>`), when the device reports export
+
+Use these as the grid consumption (and return) sources in **Settings → Dashboards →
+Energy**. On first start the integration backfills history from the device's
+first data, which can take a few minutes; after that it adds each completed hour,
+and fills in any hours it missed while Home Assistant or the Perific cloud was down.
+The newest hour shows up about an hour late. For live values use the **Energy
+Total** sensor.
+
+The **Power** sensors are voltage × current (apparent power) and read higher than
+the real consumption for motors and electronics; use the energy statistics for
+consumption and cost.
+
+---
+
 ## Sample Configuration
 
 Add the following to your `configuration.yaml`:

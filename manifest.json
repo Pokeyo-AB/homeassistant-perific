@@ -1,12 +1,14 @@
 {
   "domain": "perific",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "Perific Meter",
   "codeowners": [
     "@pokeyo-ab"
   ],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": [
+    "recorder"
+  ],
   "documentation": "https://github.com/Pokeyo-AB/homeassistant-perific",
   "homekit": {},
   "iot_class": "cloud_polling",
