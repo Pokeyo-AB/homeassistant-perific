@@ -117,4 +117,4 @@ Perific web app's network tab, with IDs blurred) helps a lot.
 
 ## License
 
-[MIT](LICENSE)
+[Apache License 2.0](LICENSE)
