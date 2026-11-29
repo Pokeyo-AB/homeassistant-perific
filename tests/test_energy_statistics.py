@@ -769,31 +769,64 @@ def test_calibration_periods_accept_the_old_single_calibration():
     assert calibration_periods([{"from": "garbage", "scale": 1}, "x"]) == []
 
 
-def _period_importer(store, periods, before=None):
-    """EM1 importer with calibration periods; `before` fakes the stored row
-    just before a rebuild date (start, state, sum)."""
+def _period_importer(store, periods, before=None, fail_on_call=None):
+    """EM1 importer with calibration periods and a fake recorder that keeps
+    every row (like the real one): get_last is the newest stored row and
+    get_before the newest row before a time. `before` overrides the latter;
+    `fail_on_call` makes that Perific call (1-based) fail."""
     imp, added, cleared = _em1_importer(store, calibration={"1": periods} if periods else None)
     asked = []
-    # A recorder that remembers the last row per statistic across runs.
-    db = store.__dict__.setdefault("db", {})
-    add = imp._add
+    db = store.__dict__.setdefault("db", {})  # sid -> {start: (state, sum)}
 
-    def remember(metadata, rows):
-        add(metadata, rows)
-        last = rows[-1]
-        db[metadata["statistic_id"]] = (last["start"], last.get("state"), last["sum"])
+    def add(metadata, rows):
+        added.append((metadata, rows))
+        table = db.setdefault(metadata["statistic_id"], {})
+        for r in rows:
+            table[r["start"]] = (r.get("state"), r["sum"])
+
+    def clear(ids):
+        cleared.append(sorted(ids))
+        for sid in ids:
+            db.pop(sid, None)
 
     async def get_last(sid):
-        return db.get(sid)
-
-    imp._add, imp._get_last = remember, get_last
+        table = db.get(sid) or {}
+        if not table:
+            return None
+        start = max(table)
+        return (start, *table[start])
 
     async def get_before(sid, when):
         asked.append((sid, when))
-        return before
+        if before is not None:
+            return before
+        earlier = [t for t in (db.get(sid) or {}) if t < when]
+        if not earlier:
+            return None
+        start = max(earlier)
+        return (start, *db[sid][start])
 
-    imp._get_before = get_before
+    imp._add, imp._clear, imp._get_last, imp._get_before = add, clear, get_last, get_before
+    if fail_on_call is not None:
+        fetch, calls = imp._hub.get_phase_data, []
+
+        async def flaky(*args):
+            calls.append(args)
+            if len(calls) == fail_on_call:
+                raise RuntimeError("perific down")
+            return await fetch(*args)
+
+        imp._hub.get_phase_data = flaky
     return imp, added, cleared, asked
+
+
+def _stored_sums(store, sid=IMPORT_ID):
+    table = store.db.get(sid) or {}
+    return [table[t][1] for t in sorted(table)]
+
+
+def _steps(sums):
+    return [round(b - a, 6) for a, b in zip([0.0] + sums, sums)]
 
 
 def _import_rows(added):
@@ -902,3 +935,69 @@ def test_upgrade_from_a_single_calibration_rebuilds_nothing():
     imp._get_last = get_last
     asyncio.run(imp.async_run(CAL_NOW))
     assert cleared == [] and asked == [] and _import_rows(added) == []
+
+
+
+# --- review findings on calibration periods ---
+
+def test_hours_before_the_first_dated_calibration_keep_the_raw_estimate():
+    """A first calibration from a date (the default: today) must not drop the
+    hours before it, e.g. when a full rebuild imports everything again."""
+    store = FakeStore()
+    imp, *_ = _period_importer(store, [{"from": "2026-11-10", "scale": 2.0, "offset": 0.0}])
+    asyncio.run(imp.async_run(CAL_NOW))
+    steps = _steps(_stored_sums(store))
+    assert steps == [RAW] * 9 + [round(2 * RAW, 6)] * 10
+
+
+def test_removing_the_first_period_keeps_the_sum_continuous():
+    periods = [{"from": None, "scale": 0.5, "offset": 0.0},
+               {"from": "2026-11-10", "scale": 2.0, "offset": 0.0}]
+    store = _settled_store(periods)
+    imp, *_ = _period_importer(store, periods[1:])
+    asyncio.run(imp.async_run(CAL_NOW))
+    assert _steps(_stored_sums(store)) == [RAW] * 9 + [round(2 * RAW, 6)] * 10
+
+
+def _clean(periods):
+    store = FakeStore()
+    imp, *_ = _period_importer(store, periods)
+    asyncio.run(imp.async_run(CAL_NOW))
+    return _stored_sums(store)
+
+
+def test_interrupted_rebuild_then_reverted_leaves_no_mixed_history():
+    """Rebuild from the 2nd is cut short (Perific fails on the 2nd chunk), then
+    the user removes the calibration again: everything must be consistent."""
+    store = _settled_store()
+    dated = [{"from": "2026-11-02", "scale": 2.0, "offset": 0.0}]
+    imp, *_ = _period_importer(store, dated, fail_on_call=2)
+    asyncio.run(imp.async_run(CAL_NOW))
+    assert _stored_sums(store) != _clean(None)  # half rewritten
+    imp2, *_ = _period_importer(store, None)
+    asyncio.run(imp2.async_run(CAL_NOW))
+    assert _stored_sums(store) == _clean(None)
+
+
+def test_interrupted_rebuild_then_moved_later_leaves_no_mixed_history():
+    store = _settled_store()
+    imp, *_ = _period_importer(store, [{"from": "2026-11-02", "scale": 2.0, "offset": 0.0}],
+                               fail_on_call=2)
+    asyncio.run(imp.async_run(CAL_NOW))
+    later = [{"from": "2026-11-15", "scale": 2.0, "offset": 0.0}]
+    imp2, *_ = _period_importer(store, later)
+    asyncio.run(imp2.async_run(CAL_NOW))
+    assert _stored_sums(store) == _clean(later)
+
+
+def test_interrupted_rebuild_resumes_where_it_stopped():
+    store = _settled_store()
+    dated = [{"from": "2026-11-02", "scale": 2.0, "offset": 0.0}]
+    imp, *_ = _period_importer(store, dated, fail_on_call=2)
+    asyncio.run(imp.async_run(CAL_NOW))
+    imp2, _, _, _ = _period_importer(store, dated)
+    asyncio.run(imp2.async_run(CAL_NOW))
+    # The first chunk (the 2nd..8th) was done; the retry starts after it.
+    first_fetch = imp2._hub.calls[0][0]
+    assert first_fetch.startswith("2026-11-09")
+    assert _stored_sums(store) == _clean(dated)

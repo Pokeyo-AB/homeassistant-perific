@@ -447,6 +447,10 @@ class EnergyStatisticsImporter:
         # device id (str) -> the calibration periods its stored history was
         # calculated with; a difference rebuilds from the earliest changed date.
         self._applied: dict[str, list[Period]] = {}
+        # device id (str) -> (recalculation start, reached so far) of a
+        # calibration recalculation that has not finished yet. Stored, so it
+        # resumes where it stopped and a later change cannot hide it.
+        self._recalc: dict[str, tuple[datetime, datetime]] = {}
         self._clear = clear or self._recorder_clear
         # device id (str) -> how its EM1 statistics were last calculated.
         self._em1_signature: dict[str, str] = {}
@@ -462,6 +466,12 @@ class EnergyStatisticsImporter:
                     _LOGGER.debug("Ignoring bad scan mark %r for %s", ts, sid)
             self._has_rows = set(data.get("has_rows") or [])
             self._em1_signature = dict(data.get("em1_signature") or {})
+            self._recalc = {}
+            for k, v in (data.get("em1_recalc") or {}).items():
+                try:
+                    self._recalc[k] = (datetime.fromisoformat(v[0]), datetime.fromisoformat(v[1]))
+                except (TypeError, ValueError, IndexError):
+                    _LOGGER.debug("Ignoring bad recalculation mark %r for %s", v, k)
             self._applied = {
                 k: calibration_periods([{"from": p[0], "scale": p[1], "offset": p[2]} for p in v])
                 for k, v in (data.get("em1_calibration") or {}).items()
@@ -477,6 +487,9 @@ class EnergyStatisticsImporter:
                     "has_rows": sorted(self._has_rows),
                     "em1_signature": self._em1_signature,
                     "em1_calibration": {k: [list(p) for p in v] for k, v in self._applied.items()},
+                    "em1_recalc": {
+                        k: [a.isoformat(), b.isoformat()] for k, (a, b) in self._recalc.items()
+                    },
                 }
             )
 
@@ -517,11 +530,20 @@ class EnergyStatisticsImporter:
             else None
         )
         rebuilt = pending_rebuild is not None
-        periods = self._periods(device)
-        rebuild_from = (
-            None if em1_args is None or rebuilt
-            else self._calibration_change(device, periods, tz, first_hour)
-        )
+        key = str(device.id)
+        rebuild_from: datetime | None = None
+        if em1_args is not None and not rebuilt:
+            change = self._calibration_change(device, self._periods(device), tz, first_hour)
+            recalc = self._recalc.get(key)
+            if change is not None:
+                # Restart from the earliest hour not yet recalculated with the
+                # current calibration (an unfinished earlier one included).
+                begin = min(change, recalc[0]) if recalc else change
+                self._recalc[key] = (begin, begin)
+                self._applied[key] = self._periods(device)
+                await self._save_scanned()
+            if key in self._recalc:
+                rebuild_from = self._recalc[key][1]
         for kind in kinds:
             sid = statistic_id(kind.key, device.id)
             if rebuild_from is not None:
@@ -571,15 +593,17 @@ class EnergyStatisticsImporter:
                     if self._add_kind(device, kind, state, points, tz, chunk_start, now):
                         self._has_rows.add(statistic_id(kind.key, device.id))
                 chunk_start = chunk_end
+                if key in self._recalc:
+                    self._recalc[key] = (self._recalc[key][0], min(chunk_end, complete_until))
+                    await self._save_scanned()
             if pending_rebuild is not None:  # nothing to fetch: just clear
                 self._finish_rebuild(device, *pending_rebuild)
-            if em1_args is not None:
-                if rebuild_from is not None:
-                    _LOGGER.info(
-                        "Recalculated the energy history of %s from %s (new calibration)",
-                        device.name, rebuild_from.astimezone(tz).date(),
-                    )
-                self._applied[str(device.id)] = periods
+            recalc = self._recalc.pop(key, None)
+            if recalc is not None:
+                _LOGGER.info(
+                    "Recalculated the energy history of %s from %s (new calibration)",
+                    device.name, recalc[0].astimezone(tz).date(),
+                )
         finally:
             # Keep the mark a day behind, so data Perific delivers late for the
             # newest hours is still picked up by the next runs.
@@ -629,7 +653,10 @@ class EnergyStatisticsImporter:
     ) -> list[tuple[datetime, float]]:
         """Hourly EM1 values, each hour with the calibration in effect then."""
         args = self._em1_args(device)
-        periods = self._periods(device) or [(None, 1.0, 0.0)]
+        periods = self._periods(device)
+        if not periods or periods[0][0] is not None:
+            # Before the first calibration the estimate is used as it is.
+            periods = [(None, 1.0, 0.0), *periods]
         bounds = [_period_start(p[0], tz) for p in periods]
         values: list[tuple[datetime, float]] = []
         for i, (_, scale, offset) in enumerate(periods):
@@ -708,6 +735,7 @@ class EnergyStatisticsImporter:
         self._clear(sids)
         self._em1_signature[str(device.id)] = signature
         self._applied[str(device.id)] = self._periods(device)
+        self._recalc.pop(str(device.id), None)  # everything is imported again
         _LOGGER.info("Rebuilding the energy history of %s (calculation changed)", device.name)
 
     def _recorder_clear(self, statistic_ids: list[str]) -> None:
