@@ -1,0 +1,5 @@
+# Test dependencies. homeassistant is pinned to the oldest supported release
+# (hacs.json "homeassistant"), so tests catch use of newer APIs.
+homeassistant==2025.4.3
+pytest==9.2.0
+pytest-asyncio==1.5.0
