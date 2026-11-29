@@ -14,7 +14,7 @@ history (total and per phase) for the Energy dashboard.
 |---|---|
 | **Perific One** (`EM2One`, reads the meter's HAN port) | Supported: all sensors and energy statistics |
 | **Perific Max** (`EM2Max`) | Expected to work like the One; not verified |
-| First-generation devices (current / optical sensor, shown as "Perific (older model)") | Current per phase; voltage, power and energy only if the device reports them |
+| First-generation devices (current / optical sensor, shown as "Perific (older model)") | Current per phase; energy history estimated from current × voltage like the Perific app (or real energy from an optical sensor). New in 1.5.0, feedback welcome |
 | Perific Flow, Hub and other products | Not yet: see [#14](https://github.com/Pokeyo-AB/homeassistant-perific/issues/14) |
 
 You need a Perific account (the one you use in the Perific app) and Home Assistant
@@ -88,6 +88,11 @@ into long-term statistics, back to the day the device was set up:
   shows up about an hour late.
 - Show them in a **Statistics graph** card, for example energy per phase per day
   to see which phase carries the load.
+- On first-generation devices the history is worked out the way the Perific app
+  does it: the hourly average current × voltage (measured, else 230 V), with L4 as
+  production (export), or the optical sensor's energy counter when there is one.
+  Current × voltage ignores the power factor, so it reads somewhat high; the
+  per-channel multiply factor from the Perific settings is not applied yet.
 - You can also pick *energy import* as the Energy dashboard's grid source to see the
   full history there. Home Assistant then cannot calculate cost from a price sensor
   (imported statistics need a cost statistic), so you get kWh without cost.

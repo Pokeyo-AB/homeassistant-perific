@@ -164,7 +164,11 @@ FALLBACK_HISTORY = timedelta(days=30)
 
 @dataclass(frozen=True)
 class Kind:
-    """One statistic per device: a counter (hwi/hwo) or a per-phase amount (hwpi)."""
+    """One statistic per device.
+
+    field "hwi"/"hwo": a meter counter; with index: a per-phase amount (hwpi);
+    field "em1": an amount worked out by em1_hour_kwh for first-gen devices.
+    """
 
     key: str  # part of the statistic id
     label: str  # part of the statistic name
@@ -179,6 +183,62 @@ KINDS = (
     Kind("import_l2", "import L2", "hwpi", 1),
     Kind("import_l3", "import L3", "hwpi", 2),
 )
+
+# First-generation (EM1) devices have no meter counter. Their energy is worked
+# out the way the Perific app does it: hourly average current x voltage (the
+# measured voltage, else 230 V), or, with an optical sensor on the meter's
+# LED, its watt-second counter. The app's per-channel multiply factor (from
+# the device settings) is not applied yet.
+KINDS_EM1 = (
+    Kind("import", "import", "em1"),
+    Kind("export", "export", "em1"),
+    Kind("import_l1", "import L1", "em1"),
+    Kind("import_l2", "import L2", "em1"),
+    Kind("import_l3", "import L3", "em1"),
+)
+NOMINAL_VOLTAGE = 230.0
+
+
+def kinds_for(device) -> tuple[Kind, ...]:
+    """The statistics a device gets, by model."""
+    from .const import LEGACY_SUB_TYPES
+
+    if getattr(device, "item_sub_type", None) in LEGACY_SUB_TYPES:
+        return KINDS_EM1
+    return KINDS
+
+
+def _em1_phase_kwh(data, channel: int) -> float | None:
+    """kWh in one hour on a channel: average current (A) x voltage / 1000."""
+    currents = data.iavg
+    if not currents or len(currents) <= channel or currents[channel] is None:
+        return None
+    voltages = data.uavg or []
+    volt = next(
+        (v for v in (voltages[channel] if len(voltages) > channel else None,
+                     voltages[0] if voltages else None) if v and v > 0),
+        NOMINAL_VOLTAGE,
+    )
+    return currents[channel] * volt / 1000
+
+
+def em1_hour_kwh(data, kind_key: str) -> float | None:
+    """Energy of one hourly EM1 row for a statistic, or None if unknown.
+
+    L4 (channel 4) is production, so it becomes export.
+    """
+    if kind_key == "import":
+        if data.eyeemax and data.eyeemin:
+            delta = data.eyeemax[0] - data.eyeemin[0]
+            return delta / 1000 / 3600 if delta >= 0 else None
+        phases = [_em1_phase_kwh(data, c) for c in range(3)]
+        return None if any(p is None for p in phases) else sum(phases)
+    if kind_key == "export":
+        return _em1_phase_kwh(data, 3)
+    if kind_key.startswith("import_l"):
+        return _em1_phase_kwh(data, int(kind_key[-1]) - 1)
+    return None
+
 
 LastRow = tuple[datetime, float, float] | None
 
@@ -278,6 +338,7 @@ class EnergyStatisticsImporter:
 
     async def _import_device(self, device, now: datetime) -> None:
         tz = await self._time_zone(device)
+        kinds = kinds_for(device)
         scanned = await self._load_scanned()
         first_hour = self._first_hour(device, tz, now)
         # kind key -> [last_start, last_state, last_sum]
@@ -285,7 +346,7 @@ class EnergyStatisticsImporter:
         starts: list[datetime] = []
         # The running hour is never imported, so the next run fetches it again.
         complete_until = now.replace(minute=0, second=0, microsecond=0)
-        for kind in KINDS:
+        for kind in kinds:
             sid = statistic_id(kind.key, device.id)
             last = await self._get_last(sid)
             state[kind.key] = list(last) if last else [None, None, None]
@@ -320,7 +381,7 @@ class EnergyStatisticsImporter:
                         device.name, chunk_start, err,
                     )
                     return
-                for kind in KINDS:
+                for kind in kinds:
                     if self._add_kind(device, kind, state, points, tz, chunk_start, now):
                         self._has_rows.add(statistic_id(kind.key, device.id))
                 chunk_start = chunk_end
@@ -328,19 +389,28 @@ class EnergyStatisticsImporter:
             # Keep the mark a day behind, so data Perific delivers late for the
             # newest hours is still picked up by the next runs.
             reached = min(chunk_start, complete_until - SCAN_LOOKBACK)
-            for kind in KINDS:
+            for kind in kinds:
                 scanned[statistic_id(kind.key, device.id)] = reached
             await self._save_scanned()
 
     def _add_kind(self, device, kind: Kind, state, points, tz, chunk_start, now) -> bool:
         """Add this chunk's rows for one statistic; True if any were added."""
         last_start, last_state, last_sum = state[kind.key]
-        if kind.index is None:
+        is_counter = kind.index is None and kind.field != "em1"
+        if kind.field == "em1":
+            values = [
+                (start, v)
+                for start, v in _hourly_values(
+                    points, tz, chunk_start, lambda d: em1_hour_kwh(d, kind.key)
+                )
+                if v >= 0
+            ]
+        elif kind.index is None:
             values = hourly_counter(points, kind.field, tz, chunk_start)
         else:
             values = hourly_amounts(points, kind.field, kind.index, tz, chunk_start)
         values = [(start, v) for start, v in values if last_start is None or start > last_start]
-        if kind.index is None:
+        if is_counter:
             rows = build_rows(values, last_state, last_sum, now)
         else:
             rows = build_amount_rows(values, last_sum, now)

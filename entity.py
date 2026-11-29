@@ -2,7 +2,7 @@ from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, Device
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import PerificCoordinator, Device
-from .const import DOMAIN
+from .const import DOMAIN, LEGACY_SUB_TYPES
 
 import logging
 
@@ -18,7 +18,7 @@ _PUBLIC_MODELS = {
     "Flow": "Perific Flow",
     "Hub": "Perific Hub",
 }
-_LEGACY_MODELS = {"CurrentSensor", "OpticalSensor", "None", "EM1", "EM1One"}
+_LEGACY_MODELS = LEGACY_SUB_TYPES
 
 
 def public_model(item_type: str | None, sub_type: str | None) -> str:

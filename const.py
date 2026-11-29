@@ -35,3 +35,7 @@ ATTR_CREATION_TIME="CreationTime"
 
 ATTR_WIFI_SIGNAL = "wifi_signal"
 ATTR_FIRMWARE = "firmware"
+
+# ItemSubType values of first-generation ("EM1") Phase devices, which report
+# current (iavg) and optionally an optical sensor, but no meter counter.
+LEGACY_SUB_TYPES = {"CurrentSensor", "OpticalSensor", "None", "EM1", "EM1One"}

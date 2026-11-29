@@ -498,3 +498,62 @@ def test_future_scan_mark_is_ignored():
     imp, added = _importer(hub, store=FakeStore({"scanned_to": future}))
     asyncio.run(imp.async_run(NOW))
     assert "perific:energy_import_1" in [m["statistic_id"] for m, _ in added]
+
+
+# --- first-generation (EM1) devices: energy from current or optical sensor ---
+
+from perific_integration.energy_statistics import em1_hour_kwh  # noqa: E402
+from perific_integration.perific.client import ItemPacketData  # noqa: E402
+
+
+def _data(**fields):
+    return ItemPacketData(**fields)
+
+
+def test_em1_phase_energy_is_current_times_voltage():
+    d = _data(iavg=[1.0, 2.0, 3.0, 0.5], uavg=[230, 230, 230, 0])
+    assert round(em1_hour_kwh(d, "import_l1"), 6) == 0.23
+    assert round(em1_hour_kwh(d, "import_l3"), 6) == 0.69
+    assert round(em1_hour_kwh(d, "export"), 6) == 0.115  # L4 production, voltage of L1
+    assert round(em1_hour_kwh(d, "import"), 6) == 1.38
+
+
+def test_em1_without_voltage_uses_230():
+    d = _data(iavg=[2.0, 0.0, 0.0])
+    assert round(em1_hour_kwh(d, "import_l1"), 6) == 0.46
+    assert em1_hour_kwh(d, "export") is None  # no L4 channel
+
+
+def test_em1_optical_sensor_gives_real_energy():
+    # eyee is a watt-second counter; the app uses (max - min) / 1000 / 3600.
+    d = _data(iavg=[9.0, 9.0, 9.0], eyeemin=[1_000_000.0], eyeemax=[4_600_000.0])
+    assert round(em1_hour_kwh(d, "import"), 6) == 1.0
+
+
+def test_em1_missing_current_is_unknown():
+    assert em1_hour_kwh(_data(), "import_l1") is None
+    assert em1_hour_kwh(_data(), "import") is None
+
+
+def test_em1_device_statistics_imported():
+    hub = FakeHub([])
+
+    async def em1_rows(item_id, start, end, time_zone):
+        hub.calls.append((start, end))
+        s, e = datetime.fromisoformat(start), datetime.fromisoformat(end)
+        out = []
+        for ts, iavg in (("2026-11-01T10:00:00", [1.0, 2.0, 3.0, 0.5]),
+                         ("2026-11-01T11:00:00", [2.0, 2.0, 2.0, 0.0])):
+            if s <= datetime.fromisoformat(ts).replace(tzinfo=STHLM) < e:
+                out.append(PhaseDataPoint(ts=ts, data={"iavg": iavg, "uavg": [230, 230, 230, 0]}))
+        return out
+
+    hub.get_phase_data = em1_rows
+    imp, added = _importer(hub)
+    imp._devices = [Device(id=1, name="Effektvakt", type="Phase", item_sub_type="CurrentSensor",
+                           creation_time="2026-11-01T10:00:00", time_zone="Europe/Stockholm")]
+    asyncio.run(imp.async_run(NOW))
+    by_id = {m["statistic_id"]: rows for m, rows in added}
+    assert [round(r["sum"], 6) for r in by_id["perific:energy_import_l1_1"]] == [0.23, 0.69]
+    assert [round(r["sum"], 6) for r in by_id["perific:energy_import_1"]] == [1.38, 2.76]
+    assert [round(r["sum"], 6) for r in by_id["perific:energy_export_1"]] == [0.115, 0.115]

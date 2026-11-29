@@ -36,6 +36,11 @@ class ItemPacketData(BaseModel):
     # Energy per phase for the packet's period (kWh): import / export
     hwpi: Optional[List[float]] = Field(default=None, alias="hwpi")
     hwpo: Optional[List[float]] = Field(default=None, alias="hwpo")
+    # First-generation optical sensor on the meter's LED: energy counter in
+    # watt-seconds (min/max over the period) and power in W.
+    eyeemin: Optional[List[float]] = Field(default=None, alias="eyeemin")
+    eyeemax: Optional[List[float]] = Field(default=None, alias="eyeemax")
+    eyepavg: Optional[List[float]] = Field(default=None, alias="eyepavg")
     # himin: Optional[List[float]] = Field(alias="himin")
     # himax: Optional[List[float]] = Field(alias="himax")
 
