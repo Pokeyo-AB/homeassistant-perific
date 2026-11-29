@@ -151,11 +151,17 @@ class EnergyStatisticsImporter:
         async with self._lock:
             now = now or datetime.now(timezone.utc)
             for device in self._devices:
-                if device.type == "Phase":
+                if device.type != "Phase":
+                    continue
+                try:
                     await self._import_device(device, now)
+                except Exception:  # noqa: BLE001 - one device must not stop the others
+                    _LOGGER.exception(
+                        "Perific energy import failed for %s; continuing next hour", device.name
+                    )
 
     async def _import_device(self, device, now: datetime) -> None:
-        tz = ZoneInfo(device.time_zone or DEFAULT_TIME_ZONE)
+        tz = await self._time_zone(device)
         state: dict[str, list] = {}  # kind -> [last_start, last_state, last_sum]
         for kind, _ in KINDS:
             last = await self._get_last(statistic_id(kind, device.id))
@@ -202,6 +208,20 @@ class EnergyStatisticsImporter:
                     state[kind] = [rows[-1]["start"], rows[-1]["state"], rows[-1]["sum"]]
             chunk_start = chunk_end
         self._fetched_to[device.id] = min(chunk_start, complete_until)
+
+    @staticmethod
+    async def _time_zone(device) -> ZoneInfo:
+        # dt_util loads zone data off the event loop; ZoneInfo() would block it.
+        from homeassistant.util import dt as dt_util
+
+        name = device.time_zone or DEFAULT_TIME_ZONE
+        tz = await dt_util.async_get_time_zone(name)
+        if tz is None:
+            _LOGGER.warning(
+                "Unknown time zone %r for %s; using %s", name, device.name, DEFAULT_TIME_ZONE
+            )
+            tz = await dt_util.async_get_time_zone(DEFAULT_TIME_ZONE)
+        return tz
 
     @staticmethod
     def _first_hour(device, tz: ZoneInfo, now: datetime) -> datetime:

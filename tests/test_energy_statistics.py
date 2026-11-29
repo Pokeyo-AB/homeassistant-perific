@@ -216,7 +216,10 @@ def test_overlapping_run_skipped():
         hub = FakeHub([("2026-11-01T10:00:00", 100.0, None)], block=block)
         imp, _ = _importer(hub)
         first = asyncio.create_task(imp.async_run(NOW))
-        await asyncio.sleep(0)
+        for _ in range(500):  # wait until the first run is inside the hub call
+            if hub.calls:
+                break
+            await asyncio.sleep(0.01)
         await imp.async_run(NOW)  # second run while the first waits
         calls_during = len(hub.calls)
         block.set()
@@ -272,3 +275,29 @@ def test_metadata_matches_running_recorder():
 
     allowed = set(StatisticMetaData.__annotations__)
     assert set(_metadata("import", DEVICE)) <= allowed
+
+
+def test_error_on_one_device_does_not_stop_the_next():
+    class BrokenFirstHub(FakeHub):
+        async def get_phase_data(self, item_id, start, end, time_zone):
+            if item_id == 99:
+                self.calls.append(("broken", item_id))
+                raise ValueError("unexpected payload")
+            return await super().get_phase_data(item_id, start, end, time_zone)
+
+    hub = BrokenFirstHub([("2026-11-01T10:00:00", 100.0, None), ("2026-11-01T11:00:00", 101.0, None)])
+    imp, added = _importer(hub)
+    broken = Device(id=99, name="Broken", type="Phase", creation_time="not a date",
+                    time_zone="Europe/Stockholm")
+    imp._devices = [broken, DEVICE]
+    asyncio.run(imp.async_run(NOW))  # must not raise
+    assert [m["statistic_id"] for m, _ in added] == ["perific:energy_import_1"]
+
+
+def test_unknown_time_zone_falls_back():
+    hub = FakeHub([("2026-11-01T10:00:00", 100.0, None), ("2026-11-01T11:00:00", 101.0, None)])
+    imp, added = _importer(hub)
+    imp._devices = [Device(id=1, name="Lastbalancer", type="Phase",
+                           creation_time="2026-11-01T10:00:00", time_zone="W. Europe Standard Time")]
+    asyncio.run(imp.async_run(NOW))
+    assert [r["sum"] for r in added[0][1]] == [0.0, 1.0]
