@@ -15,16 +15,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: src
       - name: Lay the integration out as custom_components/perific
         # The repository root is the integration; hassfest expects the
         # custom_components layout, so copy the shipped files there.
         run: |
           mkdir -p custom_components/perific
-          git ls-files | grep -v -E '^(tests/|\.github/|requirements_test|hacs\.json$|README|LICENSE$|\.gitignore$)' \
+          git -C src ls-files | grep -v -E '^(tests/|\.github/|requirements_test|hacs\.json$|README|LICENSE$|\.gitignore$)' \
             | while read -r f; do
                 mkdir -p "custom_components/perific/$(dirname "$f")"
-                cp "$f" "custom_components/perific/$f"
+                cp "src/$f" "custom_components/perific/$f"
               done
+          # Only the copy is the integration; the checkout itself must not be
+          # picked up (hassfest would validate it too, mypy trips over its name).
+          rm -rf src
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
@@ -40,18 +45,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: src
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - name: Install dependencies
-        run: pip install -r requirements_test.txt mypy
+        run: pip install -r src/requirements_test.txt mypy
       - name: Lay the integration out as custom_components/perific
         run: |
           mkdir -p custom_components/perific
-          git ls-files | grep -v -E '^(tests/|\.github/|requirements_test|hacs\.json$|README|LICENSE$|\.gitignore$)' \
+          git -C src ls-files | grep -v -E '^(tests/|\.github/|requirements_test|hacs\.json$|README|LICENSE$|\.gitignore$)' \
             | while read -r f; do
                 mkdir -p "custom_components/perific/$(dirname "$f")"
-                cp "$f" "custom_components/perific/$f"
+                cp "src/$f" "custom_components/perific/$f"
               done
+          # Only the copy is the integration; the checkout itself must not be
+          # picked up (hassfest would validate it too, mypy trips over its name).
+          rm -rf src
       - name: mypy --strict
         run: mypy --strict --follow-imports=silent --ignore-missing-imports custom_components/perific/*.py custom_components/perific/perific/*.py
