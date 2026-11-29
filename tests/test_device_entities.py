@@ -54,7 +54,7 @@ def test_every_entity_has_a_translated_name():
 
 def test_device_info_has_model_firmware_and_serial():
     info = _sensor("current_l1").device_info
-    assert info["model"] == "EM2One"
+    assert info["model"] == "Perific One"
     assert info["sw_version"] == "4.5.9-b"
     assert info["serial_number"] == "1743090273405"
     assert info["manufacturer"] == "Perific Technologies AB"
@@ -186,3 +186,21 @@ def test_icons_live_in_icons_json():
         icons = json.load(f)["entity"]["sensor"]
     assert icons["firmware"]["default"] == "mdi:chip"
     assert icons["current_l1"]["default"].startswith("mdi:")
+
+
+def test_public_model_names():
+    from perific_integration.entity import public_model
+
+    assert public_model("Phase", "EM2One") == "Perific One"
+    assert public_model("Phase", "EM2Max") == "Perific Max"
+    assert public_model("Flow", None) == "Perific Flow"
+    for legacy in ("CurrentSensor", "OpticalSensor", "None", "EM1", "EM1One"):
+        assert public_model("Phase", legacy) == "Perific (older model)"
+    assert public_model("Phase", "EM9Future") == "EM9Future"
+    assert public_model("Phase", None) == "Perific"
+
+
+def test_device_info_has_public_model_and_internal_id():
+    info = _sensor("current_l1").device_info
+    assert info["model"] == "Perific One"
+    assert info["model_id"] == "EM2One"

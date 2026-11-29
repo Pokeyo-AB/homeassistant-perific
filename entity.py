@@ -9,6 +9,30 @@ import logging
 _LOGGER = logging.getLogger(__name__)
 
 
+# Internal model codes (ItemSubType / ItemType) to the names Perific sells
+# them under. The Perific web app treats CurrentSensor / OpticalSensor / None /
+# EM1* as its first-generation "EM1" device, which is no longer sold.
+_PUBLIC_MODELS = {
+    "EM2One": "Perific One",
+    "EM2Max": "Perific Max",
+    "Flow": "Perific Flow",
+    "Hub": "Perific Hub",
+}
+_LEGACY_MODELS = {"CurrentSensor", "OpticalSensor", "None", "EM1", "EM1One"}
+
+
+def public_model(item_type: str | None, sub_type: str | None) -> str:
+    """Public product name for a device; unknown codes are shown as they are."""
+    code = sub_type or item_type
+    if code in _PUBLIC_MODELS:
+        return _PUBLIC_MODELS[code]
+    if code in _LEGACY_MODELS:
+        return "Perific (older model)"
+    if not code or code == "Phase":
+        return "Perific"
+    return code
+
+
 def newest_packet(packets):
     """The newer of the real-time and minute packets, or None.
 
@@ -40,10 +64,12 @@ class PerificEntity(CoordinatorEntity[PerificCoordinator]):
             connections={(CONNECTION_NETWORK_MAC, self.device.mac)} if self.device.mac else set(),
             identifiers={(DOMAIN, self.device.id)},
             manufacturer="Perific Technologies AB",
-            model=self.device.item_sub_type or "Perific",
+            model=public_model(self.device.type, self.device.item_sub_type),
             name=self.device.name,
             serial_number=str(self.device.id),
         )
+        if self.device.item_sub_type:
+            info["model_id"] = self.device.item_sub_type
         # Without a packet, leave the stored firmware alone instead of clearing it.
         if packet is not None:
             info["sw_version"] = packet.fw
