@@ -51,18 +51,27 @@ def test_calls_already_spaced_do_not_wait():
 
 
 def test_concurrent_callers_share_the_limit():
+    # The fake sleep yields, so callers really overlap; without the lock two of
+    # them would start at the same moment.
     clock = FakeClock()
-    limiter = _limiter(clock)
+
+    async def yielding_sleep(seconds):
+        clock.sleeps.append(round(seconds, 6))
+        clock.now += seconds
+        await asyncio.sleep(0)
+
+    limiter = RateLimiter(1.0, monotonic=clock.monotonic, sleep=yielding_sleep)
+    starts = []
 
     async def call():
         async with limiter:
-            pass
+            starts.append(clock.now)
 
-    async def both():
+    async def three():
         await asyncio.gather(call(), call(), call())
 
-    asyncio.run(both())
-    assert clock.sleeps == [1.0, 1.0]
+    asyncio.run(three())
+    assert starts == [100.0, 101.0, 102.0]
 
 
 def _session():
@@ -86,10 +95,15 @@ def test_every_client_request_passes_the_limiter():
     async def mixed():
         await client.getLatestPackets("tok")
         await client.getPhaseData("tok", 1, "s", "e", "Europe/Stockholm")
-        await client.getLatestPackets("tok")
+        # The fake response does not parse as these; only that the call happens matters.
+        for call in (client.getAccountOverview("tok"), client.authenticate("user", "pw")):
+            try:
+                await call
+            except Exception:  # noqa: BLE001
+                pass
 
     asyncio.run(mixed())
-    assert clock.sleeps == [1.0, 1.0]
+    assert clock.sleeps == [1.0, 1.0, 1.0]
 
 
 def test_default_spacing_is_a_quarter_second():
