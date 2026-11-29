@@ -1,5 +1,9 @@
 # Home Assistant Perific Custom Integration
 
+An unofficial Home Assistant integration for Perific energy meters. It is not
+made or endorsed by Perific Technologies AB; the Perific name and logo (used as
+the integration icon) are their trademarks.
+
 ## Installation Instructions
 
 ### HACS / Marketplace (recommended)
