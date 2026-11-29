@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 _LOGGER = logging.getLogger(__name__)
@@ -18,6 +19,8 @@ from .perific import LatestItemPackets, LatestPackets
 
 # How long a failing Perific cloud may go before entities become unavailable.
 STALE_AFTER = timedelta(minutes=3)
+# How often the account's device list is checked for added or removed devices.
+DEVICE_REFRESH = timedelta(hours=1)
 
 
 class Device(BaseModel):
@@ -74,6 +77,7 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         self.hub = hub
         self.devices: list[Device] = []
         self._last_success: float | None = None  # time.monotonic()
+        self._devices_checked: float | None = None  # time.monotonic()
 
     async def setup(self) -> None:
         """Device list; a failure makes Home Assistant retry the setup."""
@@ -89,10 +93,45 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
                 translation_domain=DOMAIN, translation_key="devices_unavailable"
             ) from err
         self.devices = [device_from_item(item) for item in data]
+        self._devices_checked = time.monotonic()
         if not self.devices:
-            _LOGGER.warning(
-                "No Perific devices found; no sensors or energy statistics until the integration is reloaded"
-            )
+            _LOGGER.warning("No Perific devices found on the account yet; checking again hourly")
+        else:
+            self._remove_stale_devices()
+
+    async def _refresh_devices(self) -> None:
+        """Pick up devices added to or removed from the Perific account.
+
+        New devices get entities through the platforms' coordinator listeners
+        (the list changes before they are called); removed ones are removed
+        from the device registry. A failed or empty answer changes nothing.
+        """
+        self._devices_checked = time.monotonic()
+        try:
+            items = await self.hub.fetch_devices()
+        except InvalidAuth:
+            raise
+        except Exception as err:  # noqa: BLE001 - try again at the next check
+            _LOGGER.debug("Checking the Perific device list failed: %s", err)
+            return
+        devices = [device_from_item(item) for item in items]
+        if not devices or devices == self.devices:
+            return
+        self.devices = devices
+        self._remove_stale_devices()
+
+    def _remove_stale_devices(self) -> None:
+        """Remove devices of this entry that are no longer on the account."""
+        entry = getattr(self, "config_entry", None)
+        if entry is None or not self.devices:
+            return
+        current = {str(d.id) for d in self.devices}
+        registry = dr.async_get(self.hass)
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+            ids = {str(i[1]) for i in device.identifiers if i[0] == DOMAIN}
+            if ids and not ids & current:
+                _LOGGER.info("Removing %s: no longer on the Perific account", device.name)
+                registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
 
     async def update(self) -> list[LatestItemPackets]:
         """Latest packets; a short cloud hiccup keeps the previous data.
@@ -101,6 +140,11 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         unavailable (UpdateFailed), so one timeout does not flap every sensor.
         """
         try:
+            if (
+                self._devices_checked is None
+                or time.monotonic() - self._devices_checked >= DEVICE_REFRESH.total_seconds()
+            ):
+                await self._refresh_devices()
             data = await self.hub.get_sensor_data()
         except InvalidAuth as err:
             # The password was changed: Home Assistant asks for the new one.

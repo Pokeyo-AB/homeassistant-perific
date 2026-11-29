@@ -6,7 +6,7 @@ from homeassistant.components.sensor import (
     SensorDeviceClass,
 )
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -376,56 +376,65 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
     ),
 )
 
+def _sensor_keys(device) -> list[str]:
+    """The sensors a device gets (Phase devices only for now)."""
+    sensors: list[str] = []
+    if device.type == "Phase":
+        sensors.extend([
+            ATTR_CURRENT_L1,
+            ATTR_CURRENT_L2,
+            ATTR_CURRENT_L3,
+            ATTR_MINUTE_CURRENT_L1,
+            ATTR_MINUTE_CURRENT_L2,
+            ATTR_MINUTE_CURRENT_L3,
+            ATTR_VOLTAGE_L1,
+            ATTR_VOLTAGE_L2,
+            ATTR_VOLTAGE_L3,
+            ATTR_POWER_L1,
+            ATTR_POWER_L2,
+            ATTR_POWER_L3,
+            ATTR_POWER_TOTAL,
+            ATTR_ENERGY_TOTAL,
+            ATTR_ENERGY_EXPORT_TOTAL,
+            ATTR_WIFI_SIGNAL,
+            ATTR_FIRMWARE,
+            ATTR_MAC_ADDRESS,
+            ATTR_CREATION_TIME,
+            ATTR_ID,
+            ATTR_ITEM_CATEGORY,
+            ATTR_ITEM_SUB_TYPE,
+            ATTR_ITEM_TYPE,
+            ATTR_NAME,
+            ATTR_SYSTEM_NAME,
+            ATTR_TIME_ZONE
+        ])
+    return sensors
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Add sensors for passed config_entry in HA."""
+    """Add sensors, also for devices added to the Perific account later."""
     coordinator = config_entry.runtime_data
-    
-    entities = []
-    for device in coordinator.devices:
-        sensors = []
-        device_id = device.id
-        if device.type == "Phase":
-            sensors.extend([
-                ATTR_CURRENT_L1,
-                ATTR_CURRENT_L2,
-                ATTR_CURRENT_L3,
-                ATTR_MINUTE_CURRENT_L1,
-                ATTR_MINUTE_CURRENT_L2,
-                ATTR_MINUTE_CURRENT_L3,
-                ATTR_VOLTAGE_L1,
-                ATTR_VOLTAGE_L2,
-                ATTR_VOLTAGE_L3,
-                ATTR_POWER_L1,
-                ATTR_POWER_L2,
-                ATTR_POWER_L3,
-                ATTR_POWER_TOTAL,
-                ATTR_ENERGY_TOTAL,
-                ATTR_ENERGY_EXPORT_TOTAL,
-                ATTR_WIFI_SIGNAL,
-                ATTR_FIRMWARE,
-                ATTR_MAC_ADDRESS,
-                ATTR_CREATION_TIME,
-                ATTR_ID,
-                ATTR_ITEM_CATEGORY,
-                ATTR_ITEM_SUB_TYPE,
-                ATTR_ITEM_TYPE,
-                ATTR_NAME,
-                ATTR_SYSTEM_NAME,
-                ATTR_TIME_ZONE
-            ])
-        
-        for sensor_key in SENSOR_TYPES:
-            if sensor_key.key in sensors:
-                description = sensor_key
-                entities.append(
-                    PerificSensor(coordinator, device_id, description)
-                )
-    
-    async_add_entities(entities)
+    known: set[int] = set()
+
+    @callback
+    def _add_new_devices() -> None:
+        new = [d for d in coordinator.devices if d.id not in known]
+        known.update(d.id for d in new)
+        entities = [
+            PerificSensor(coordinator, device.id, description)
+            for device in new
+            for description in SENSOR_TYPES
+            if description.key in _sensor_keys(device)
+        ]
+        if entities:
+            async_add_entities(entities)
+
+    _add_new_devices()
+    config_entry.async_on_unload(coordinator.async_add_listener(_add_new_devices))
         
 class PerificSensor(PerificEntity, SensorEntity):
     entity_description: PerificSensorEntityDescription

@@ -48,8 +48,12 @@ class Hub:
         return True
     
     async def fetch_devices(self) -> list[Item]:
-        """"""
-        overview = await self.client.getAccountOverview(self.token.token)
+        """The account's devices; logs in again once when the token has expired."""
+        try:
+            overview = await self.client.getAccountOverview(self.token.token)
+        except AuthenticationError:
+            await self.async_login(self.username, self.password)
+            overview = await self.client.getAccountOverview(self.token.token)
         return overview.items
 
     async def get_sensor_data(self) -> list[LatestItemPackets]:

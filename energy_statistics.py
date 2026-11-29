@@ -411,7 +411,8 @@ class EnergyStatisticsImporter:
             return
         async with self._lock:
             now = now or datetime.now(timezone.utc)
-            for device in self._devices:
+            devices = self._devices() if callable(self._devices) else self._devices
+            for device in devices:
                 if device.type != "Phase":
                     continue
                 try:

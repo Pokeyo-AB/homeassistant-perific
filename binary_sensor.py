@@ -9,7 +9,7 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
@@ -40,11 +40,18 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: PerificCoordinator = config_entry.runtime_data
-    async_add_entities(
-        PerificOnlineSensor(coordinator, device.id)
-        for device in coordinator.devices
-        if device.type == "Phase"
-    )
+    known: set[int] = set()
+
+    @callback
+    def _add_new_devices() -> None:
+        """Entities for devices not seen yet (also ones added to the account later)."""
+        new = [d for d in coordinator.devices if d.type == "Phase" and d.id not in known]
+        known.update(d.id for d in new)
+        if new:
+            async_add_entities(PerificOnlineSensor(coordinator, d.id) for d in new)
+
+    _add_new_devices()
+    config_entry.async_on_unload(coordinator.async_add_listener(_add_new_devices))
 
 
 class PerificOnlineSensor(PerificEntity, BinarySensorEntity):
