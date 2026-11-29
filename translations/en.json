@@ -21,95 +21,73 @@
   "entity": {
     "sensor": {
       "voltage_l1": {
-        "name": "Voltage L1",
-        "icon": "mdi:flash"
+        "name": "Voltage L1"
       },
       "voltage_l2": {
-        "name": "Voltage L2",
-        "icon": "mdi:flash"
+        "name": "Voltage L2"
       },
       "voltage_l3": {
-        "name": "Voltage L3",
-        "icon": "mdi:flash"
+        "name": "Voltage L3"
       },
       "current_l1": {
-        "name": "Current L1",
-        "icon": "mdi:flash"
+        "name": "Current L1"
       },
       "current_l2": {
-        "name": "Current L2",
-        "icon": "mdi:flash"
+        "name": "Current L2"
       },
       "current_l3": {
-        "name": "Current L3",
-        "icon": "mdi:flash"
+        "name": "Current L3"
       },
       "power_l1": {
-        "name": "Power L1",
-        "icon": "mdi:flash"
+        "name": "Power L1"
       },
       "power_l2": {
-        "name": "Power L2",
-        "icon": "mdi:flash"
+        "name": "Power L2"
       },
       "power_l3": {
-        "name": "Power L3",
-        "icon": "mdi:flash"
+        "name": "Power L3"
       },
       "energy_total": {
-        "name": "Energy Total",
-        "icon": "mdi:transmission-tower-import"
+        "name": "Energy Total"
       },
       "energy_export_total": {
-        "name": "Energy Export Total",
-        "icon": "mdi:transmission-tower-export"
+        "name": "Energy Export Total"
       },
       "power_total": {
-        "name": "Power total",
-        "icon": "mdi:flash"
+        "name": "Power total"
       },
       "mac_address": {
-        "name": "MAC address",
-        "icon": "mdi:network"
+        "name": "MAC address"
       },
       "creation_time": {
-        "name": "Created",
-        "icon": "mdi:calendar"
+        "name": "Created"
       },
       "item_id": {
-        "name": "Item ID",
-        "icon": "mdi:identifier"
+        "name": "Item ID"
       },
       "item_category": {
-        "name": "Item category",
-        "icon": "mdi:shape"
+        "name": "Item category"
       },
       "item_sub_type": {
-        "name": "Model",
-        "icon": "mdi:chip"
+        "name": "Model"
       },
       "item_type": {
-        "name": "Item type",
-        "icon": "mdi:shape-outline"
+        "name": "Item type"
       },
       "name": {
-        "name": "Name",
-        "icon": "mdi:label"
+        "name": "Name"
       },
       "system_name": {
-        "name": "System name",
-        "icon": "mdi:label-outline"
+        "name": "System name"
       },
       "time_zone": {
-        "name": "Time zone",
-        "icon": "mdi:map-clock"
+        "name": "Time zone"
       },
       "wifi_signal": {
         "name": "Wi-Fi signal"
       },
       "firmware": {
-        "name": "Firmware",
-        "icon": "mdi:chip"
+        "name": "Firmware"
       }
     },
     "binary_sensor": {

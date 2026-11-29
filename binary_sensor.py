@@ -19,13 +19,16 @@ from .entity import PerificEntity, newest_packet
 # The meter sends a real-time packet every ~10 s and a minute packet every
 # minute; three minutes without either means it is offline.
 MAX_AGE = timedelta(minutes=3)
+# A timestamp further ahead than this is not trusted as "recent".
+MAX_FUTURE = timedelta(minutes=5)
 
 
 def is_recent(ts_ms: int | None, now: datetime, max_age: timedelta = MAX_AGE) -> bool:
     """True if a packet timestamp (ms since epoch) is within max_age of now."""
     if ts_ms is None:
         return False
-    return now.timestamp() * 1000 - ts_ms <= max_age.total_seconds() * 1000
+    age_ms = now.timestamp() * 1000 - ts_ms
+    return -MAX_FUTURE.total_seconds() * 1000 <= age_ms <= max_age.total_seconds() * 1000
 
 
 async def async_setup_entry(

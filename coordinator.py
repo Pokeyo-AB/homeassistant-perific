@@ -1,14 +1,19 @@
 from datetime import timedelta
+import time
 import logging
 from pydantic import BaseModel
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 _LOGGER = logging.getLogger(__name__)
 
 from .hub import Hub
 from .perific import LatestItemPackets, LatestPackets
+
+
+# How long a failing Perific cloud may go before entities become unavailable.
+STALE_AFTER = timedelta(minutes=3)
 
 
 class Device(BaseModel):
@@ -52,6 +57,7 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         )
         self.hub = hub
         self.devices: list[Device] = []
+        self._last_success: float | None = None  # time.monotonic()
 
     async def setup(self) -> None:
         try:
@@ -66,11 +72,26 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
             )
 
     async def update(self) -> list[LatestItemPackets]:
+        """Latest packets; a short cloud hiccup keeps the previous data.
+
+        Only when polls have failed for STALE_AFTER do entities become
+        unavailable (UpdateFailed), so one timeout does not flap every sensor.
+        """
         try:
-            return await self.hub.get_sensor_data()
-        except Exception as e:
-            _LOGGER.exception("Failed to update sensor data: %s", e)
-            return []
+            data = await self.hub.get_sensor_data()
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.debug("Perific poll failed: %s", e)
+            data = None
+        if data is not None:
+            self._last_success = time.monotonic()
+            return data
+        if (
+            self.data
+            and self._last_success is not None
+            and time.monotonic() - self._last_success < STALE_AFTER.total_seconds()
+        ):
+            return self.data
+        raise UpdateFailed("No data from the Perific cloud")
    
     def get_device(self, device_id: int) -> Device | None:
         """Get a device by its ID."""

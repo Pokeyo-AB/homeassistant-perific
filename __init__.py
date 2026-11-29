@@ -8,6 +8,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.core import callback
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 from .hub import Hub
@@ -43,6 +44,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
         start_energy_statistics(hass, entry, hub, entry.runtime_data.devices)
 
         return True
+    except ConfigEntryNotReady:
+        # Perific cloud unreachable at startup: let Home Assistant retry.
+        raise
     except Exception as e:
         _LOGGER.exception("Unexpected error during setup: %s", e)
         return False

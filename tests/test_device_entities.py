@@ -96,3 +96,93 @@ def test_strings_json_matches_english_translation():
     with open(os.path.join(ROOT, "translations", "en.json")) as f:
         english = json.load(f)
     assert strings == english
+
+
+# --- review fixes: flapping, packet choice, future timestamps, firmware ---
+
+def _hour_day_newer():
+    data = PACKETS.model_dump(by_alias=True)
+    for key in ("PhaseHour", "PhaseDay"):
+        data[key] = dict(data["PhaseMinute"], ts=NOW_MS + 3_600_000, fw="9.9.9", rssi=-10)
+    return LatestPackets(**data)
+
+
+def test_newest_packet_ignores_hour_and_day_packets():
+    from perific_integration.entity import newest_packet
+
+    assert newest_packet(_hour_day_newer()).ts == NOW_MS
+    assert newest_packet(_hour_day_newer()).fw == "4.5.9-b"
+
+
+def test_future_timestamp_is_not_recent():
+    now = datetime.fromtimestamp(NOW_MS / 1000, timezone.utc)
+    assert not is_recent(NOW_MS + 10 * 60_000, now)
+    assert is_recent(NOW_MS + 30_000, now)  # small clock skew is fine
+
+
+def test_device_info_omits_unknown_firmware():
+    coordinator = _coordinator(None)
+    info = PerificSensor(coordinator, DEVICE.id,
+                         [d for d in SENSOR_TYPES if d.key == "current_l1"][0]).device_info
+    assert "sw_version" not in info
+
+
+def _update_fake(previous, last_success_age_s, result=None, error=None):
+    import time
+    from types import SimpleNamespace
+
+    async def get_sensor_data():
+        if error:
+            raise error
+        return result
+
+    return SimpleNamespace(hub=SimpleNamespace(get_sensor_data=get_sensor_data), data=previous,
+                           _last_success=(time.monotonic() - last_success_age_s)
+                           if last_success_age_s is not None else None)
+
+
+def test_one_failed_poll_keeps_previous_data():
+    import asyncio
+
+    from perific_integration.coordinator import PerificCoordinator
+
+    previous = ["previous"]
+    fake = _update_fake(previous, 20, result=None)  # hub returns None on failure
+    assert asyncio.run(PerificCoordinator.update(fake)) == previous
+    fake = _update_fake(previous, 20, error=RuntimeError("timeout"))
+    assert asyncio.run(PerificCoordinator.update(fake)) == previous
+
+
+def test_long_outage_raises_update_failed():
+    import asyncio
+
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    from perific_integration.coordinator import PerificCoordinator
+
+    for fake in (_update_fake(["previous"], 600, result=None), _update_fake(None, None, result=None)):
+        try:
+            asyncio.run(PerificCoordinator.update(fake))
+        except UpdateFailed:
+            continue
+        raise AssertionError("expected UpdateFailed")
+
+
+def test_successful_poll_returns_data_and_marks_time():
+    import asyncio
+
+    from perific_integration.coordinator import PerificCoordinator
+
+    fake = _update_fake(None, None, result=["fresh"])
+    assert asyncio.run(PerificCoordinator.update(fake)) == ["fresh"]
+    assert fake._last_success is not None
+
+
+def test_icons_live_in_icons_json():
+    with open(os.path.join(ROOT, "translations", "en.json")) as f:
+        sensors = json.load(f)["entity"]["sensor"]
+    assert all("icon" not in v for v in sensors.values())
+    with open(os.path.join(ROOT, "icons.json")) as f:
+        icons = json.load(f)["entity"]["sensor"]
+    assert icons["firmware"]["default"] == "mdi:chip"
+    assert icons["current_l1"]["default"].startswith("mdi:")

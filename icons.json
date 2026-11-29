@@ -1,0 +1,72 @@
+{
+  "entity": {
+    "sensor": {
+      "voltage_l1": {
+        "default": "mdi:flash"
+      },
+      "voltage_l2": {
+        "default": "mdi:flash"
+      },
+      "voltage_l3": {
+        "default": "mdi:flash"
+      },
+      "current_l1": {
+        "default": "mdi:flash"
+      },
+      "current_l2": {
+        "default": "mdi:flash"
+      },
+      "current_l3": {
+        "default": "mdi:flash"
+      },
+      "power_l1": {
+        "default": "mdi:flash"
+      },
+      "power_l2": {
+        "default": "mdi:flash"
+      },
+      "power_l3": {
+        "default": "mdi:flash"
+      },
+      "energy_total": {
+        "default": "mdi:transmission-tower-import"
+      },
+      "energy_export_total": {
+        "default": "mdi:transmission-tower-export"
+      },
+      "power_total": {
+        "default": "mdi:flash"
+      },
+      "mac_address": {
+        "default": "mdi:network"
+      },
+      "creation_time": {
+        "default": "mdi:calendar"
+      },
+      "item_id": {
+        "default": "mdi:identifier"
+      },
+      "item_category": {
+        "default": "mdi:shape"
+      },
+      "item_sub_type": {
+        "default": "mdi:chip"
+      },
+      "item_type": {
+        "default": "mdi:shape-outline"
+      },
+      "name": {
+        "default": "mdi:label"
+      },
+      "system_name": {
+        "default": "mdi:label-outline"
+      },
+      "time_zone": {
+        "default": "mdi:map-clock"
+      },
+      "firmware": {
+        "default": "mdi:chip"
+      }
+    }
+  }
+}
