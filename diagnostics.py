@@ -18,6 +18,10 @@ TO_REDACT = {
     "iid",
     "item_id",
     "id",
+    # Free text and app settings can hold names, addresses or e-mail addresses.
+    "name",
+    "system_name",
+    "user_settings",
 }
 
 
@@ -25,7 +29,7 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry, with credentials redacted."""
-    coordinator = entry.runtime_data
+    coordinator = getattr(entry, "runtime_data", None)
     devices = [
         device.model_dump() if hasattr(device, "model_dump") else dict(vars(device))
         for device in getattr(coordinator, "devices", [])

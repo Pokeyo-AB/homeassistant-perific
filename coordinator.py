@@ -5,11 +5,13 @@ import logging
 from pydantic import BaseModel
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 _LOGGER = logging.getLogger(__name__)
 
-from .hub import Hub
+from .hub import Hub, InvalidAuth
+from .perific.client import AuthenticationError
 from .perific import LatestItemPackets, LatestPackets
 
 
@@ -73,12 +75,14 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         self._last_success: float | None = None  # time.monotonic()
 
     async def setup(self) -> None:
+        """Device list; a failure makes Home Assistant retry the setup."""
         try:
             data = await self.hub.fetch_devices()
-            self.devices = [device_from_item(item) for item in data]
-        except Exception as e:
-            _LOGGER.exception("Failed to fetch devices: %s", e)
-            self.devices = []
+        except AuthenticationError as err:
+            raise ConfigEntryAuthFailed("Perific rejected the login") from err
+        except Exception as err:  # noqa: BLE001
+            raise UpdateFailed(f"Could not fetch Perific devices: {err}") from err
+        self.devices = [device_from_item(item) for item in data]
         if not self.devices:
             _LOGGER.warning(
                 "No Perific devices found; no sensors or energy statistics until the integration is reloaded"
@@ -92,6 +96,9 @@ class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
         """
         try:
             data = await self.hub.get_sensor_data()
+        except InvalidAuth as err:
+            # The password was changed: Home Assistant asks for the new one.
+            raise ConfigEntryAuthFailed("Perific rejected the stored password") from err
         except Exception as e:  # noqa: BLE001
             _LOGGER.debug("Perific poll failed: %s", e)
             data = None

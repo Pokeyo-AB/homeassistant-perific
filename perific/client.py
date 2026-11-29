@@ -167,7 +167,7 @@ class Client:
                         return token_instance
                     else:
                         raise Exception("Invalid response: TokenInfo not found")
-                elif response.status in (400, 401, 403):
+                elif response.status == 401:
                     raise AuthenticationError(
                         f"Login rejected: {response.status} {await self._body(response)}"
                     )

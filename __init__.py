@@ -14,7 +14,7 @@ from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from .hub import CannotConnect, Hub, InvalidAuth
 from .coordinator import PerificCoordinator
-from .const import API_URL
+from .const import API_URL, DOMAIN
 from .energy_statistics import EnergyStatisticsImporter
 
 # Pre-import the sensor platform to avoid blocking import_module
@@ -32,9 +32,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
 
     if entry.unique_id is None:
         # Entries from before 1.6 have no unique id; the account identifies them.
-        hass.config_entries.async_update_entry(
-            entry, unique_id=entry.data["username"].strip().lower()
-        )
+        # Skip it if another entry already has that id (duplicate old entries).
+        unique_id = entry.data["username"].strip().lower()
+        if hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, unique_id) is None:
+            hass.config_entries.async_update_entry(entry, unique_id=unique_id)
 
     try:
         hub = Hub(API_URL, async_get_clientsession(hass))

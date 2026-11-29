@@ -43,7 +43,7 @@ class Hub:
         try:
             await self.async_login(username, password)
         except (InvalidAuth, CannotConnect) as err:
-            _LOGGER.error("Perific login failed: %s", err)
+            _LOGGER.debug("Perific login failed: %s", err)
             return False
         return True
     
@@ -52,21 +52,17 @@ class Hub:
         overview = await self.client.getAccountOverview(self.token.token)
         return overview.items
 
-    async def get_sensor_data(self) -> list[LatestItemPackets] | None:
-        """Get sensor data for a specific device and type."""
+    async def get_sensor_data(self) -> list[LatestItemPackets]:
+        """Latest packets; logs in again once when the token has expired.
+
+        Raises InvalidAuth when the stored password is rejected, other errors
+        as they are; the coordinator decides what to report.
+        """
         try:
-            latest_packets = await self.client.getLatestPackets(self.token.token)
-            return latest_packets
-        except AuthenticationError:
-            _LOGGER.error("Authentication failed")
-            if not self.username or not self.password:
-                _LOGGER.error("Username or password not set for re-authentication")
-                return None
-            await self.authenticate(self.username, self.password)
             return await self.client.getLatestPackets(self.token.token)
-        except Exception as e:
-            _LOGGER.exception("Unhandled error in get_sensor_data for user '%s': %s", self.username, e)
-            return None
+        except AuthenticationError:
+            await self.async_login(self.username, self.password)
+            return await self.client.getLatestPackets(self.token.token)
 
     async def get_phase_data(
         self, item_id: int, start: str, end: str, time_zone: str
@@ -78,8 +74,5 @@ class Hub:
         try:
             return await self.client.getPhaseData(self.token.token, item_id, start, end, time_zone)
         except AuthenticationError:
-            if not self.username or not self.password:
-                raise
-            if not await self.authenticate(self.username, self.password):
-                raise
+            await self.async_login(self.username, self.password)
             return await self.client.getPhaseData(self.token.token, item_id, start, end, time_zone)

@@ -132,8 +132,11 @@ async def test_diagnostics_redact_credentials(hass):
                             data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "secret"})
     entry.add_to_hass(hass)
 
+    from custom_components.perific.coordinator import Device
+
     class Coordinator:
-        devices = []
+        devices = [Device(id=1, name="Dalavägen 99A", type="Phase", system_name="Hemma",
+                          user_settings={"owner": "me@example.se"})]
         data = []
         last_update_success = True
 
@@ -141,4 +144,96 @@ async def test_diagnostics_redact_credentials(hass):
     result = await async_get_config_entry_diagnostics(hass, entry)
     text = str(result)
     assert "secret" not in text and "me@example.se" not in text
+    assert "Dalavägen" not in text and "Hemma" not in text
     assert result["entry"]["data"][CONF_PASSWORD] == "**REDACTED**"
+
+
+# --- review fixes ---
+
+async def test_user_flow_recovers_after_an_error(hass):
+    from custom_components.perific.hub import InvalidAuth
+
+    with patch(LOGIN, side_effect=InvalidAuth("x")):
+        result = await _start(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_USERNAME: "me@example.se", CONF_PASSWORD: "bad"}
+        )
+    assert result["errors"] == {"base": "invalid_auth"}
+    with patch(LOGIN, return_value=None), patch(
+        "custom_components.perific.async_setup_entry", return_value=True
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_USERNAME: "me@example.se", CONF_PASSWORD: "good"}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_reauth_wrong_password_shows_error(hass):
+    from custom_components.perific.hub import InvalidAuth
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "old"})
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    with patch(LOGIN, side_effect=InvalidAuth("x")):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "still-wrong"}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_setup_succeeds_and_loads(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    with patch(LOGIN, return_value=None), patch(
+        "custom_components.perific.hub.Hub.fetch_devices", return_value=[]
+    ), patch("custom_components.perific.hub.Hub.get_sensor_data", return_value=[]):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_migration_skips_a_taken_unique_id(hass):
+    from custom_components.perific.hub import CannotConnect
+
+    MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                    data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"}).add_to_hass(hass)
+    legacy = MockConfigEntry(domain=DOMAIN, unique_id=None,
+                             data={CONF_USERNAME: " Me@Example.se", CONF_PASSWORD: "pw"})
+    legacy.add_to_hass(hass)
+    with patch(LOGIN, side_effect=CannotConnect("x")):
+        await hass.config_entries.async_setup(legacy.entry_id)
+        await hass.async_block_till_done()
+    assert legacy.unique_id is None
+
+
+async def test_device_list_failure_retries_setup(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    with patch(LOGIN, return_value=None), patch(
+        "custom_components.perific.hub.Hub.fetch_devices", side_effect=RuntimeError("down")
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_password_rejected_while_running_starts_reauth(hass):
+    from custom_components.perific.hub import InvalidAuth
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    with patch(LOGIN, return_value=None), patch(
+        "custom_components.perific.hub.Hub.fetch_devices", return_value=[]
+    ), patch("custom_components.perific.hub.Hub.get_sensor_data", return_value=[]):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    with patch("custom_components.perific.hub.Hub.get_sensor_data", side_effect=InvalidAuth("x")):
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert any(f["context"]["source"] == config_entries.SOURCE_REAUTH for f in flows)

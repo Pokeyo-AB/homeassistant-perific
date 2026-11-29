@@ -115,3 +115,42 @@ if __name__ == "__main__":
             print(f"FAIL {t.__name__}: {type(e).__name__}: {e}")
     print(f"{len(tests) - failed}/{len(tests)} passed")
     sys.exit(1 if failed else 0)
+
+
+def test_login_403_is_not_a_wrong_password():
+    # Only 401 means rejected credentials; 400/403 can be a block or maintenance page.
+    patcher, _ = _mock_put(403)
+    try:
+        asyncio.run(Client("https://api.enegic.com").authenticate("u", "p"))
+    except AuthenticationError:
+        raise AssertionError("403 must not be treated as a wrong password")
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        patcher.stop()
+
+
+def test_hub_relogin_failure_propagates_and_does_not_log_errors(caplog):
+    from perific_integration.hub import Hub, InvalidAuth
+    from perific_integration.perific.client import AuthenticationError as HubAuthError
+
+    class Client401:
+        async def getLatestPackets(self, token):
+            raise HubAuthError("Unauthorized access")
+
+        async def authenticate(self, username, password):
+            raise HubAuthError("Login rejected: 401")
+
+    hub = Hub("https://api.enegic.com")
+    hub.client = Client401()
+    hub.token = type("T", (), {"token": "expired"})()
+    hub.username, hub.password = "me@example.se", "old"
+    with caplog.at_level("WARNING"):
+        try:
+            asyncio.run(hub.get_sensor_data())
+        except InvalidAuth:
+            pass
+        else:
+            raise AssertionError("expected InvalidAuth")
+    assert "me@example.se" not in caplog.text
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
