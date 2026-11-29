@@ -35,6 +35,9 @@ from .const import (
     ATTR_CURRENT_L1,    
     ATTR_CURRENT_L2,
     ATTR_CURRENT_L3,
+    ATTR_MINUTE_CURRENT_L1,
+    ATTR_MINUTE_CURRENT_L2,
+    ATTR_MINUTE_CURRENT_L3,
     ATTR_POWER_TOTAL,
     ATTR_ENERGY_TOTAL,
     ATTR_ENERGY_EXPORT_TOTAL,
@@ -62,6 +65,8 @@ _LOGGER = logging.getLogger(__name__)
 @dataclass(frozen=True, kw_only=True)
 class PerificSensorEntityDescription(SensorEntityDescription):
     value_func: Callable[[ItemPacket], float | None]
+    # Which latest packet the value comes from: "real_time" or "minute".
+    packet: str = "real_time"
 
 
 def safe_get(data, attr, index):
@@ -147,6 +152,39 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
         suggested_display_precision=1,
         value_func=lambda data: get_current(data, 2),
     ),
+    # Average current over the last minute. It averages out the load swings a
+    # single real-time sample misses, which matters on devices that report no
+    # energy counter, where consumption is estimated by integrating current.
+    PerificSensorEntityDescription(
+        key=ATTR_MINUTE_CURRENT_L1,
+        translation_key="minute_current_l1",
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        suggested_display_precision=1,
+        packet="minute",
+        value_func=lambda data: get_current(data, 0),
+    ),
+    PerificSensorEntityDescription(
+        key=ATTR_MINUTE_CURRENT_L2,
+        translation_key="minute_current_l2",
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        suggested_display_precision=1,
+        packet="minute",
+        value_func=lambda data: get_current(data, 1),
+    ),
+    PerificSensorEntityDescription(
+        key=ATTR_MINUTE_CURRENT_L3,
+        translation_key="minute_current_l3",
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        suggested_display_precision=1,
+        packet="minute",
+        value_func=lambda data: get_current(data, 2),
+    ),
     
     
     PerificSensorEntityDescription(
@@ -199,6 +237,7 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
     PerificSensorEntityDescription(
         key=ATTR_ENERGY_TOTAL,
         translation_key="energy_total",
+        packet="minute",
         device_class=SensorDeviceClass.ENERGY,
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
@@ -208,6 +247,7 @@ SENSOR_TYPES: tuple[PerificSensorEntityDescription, ...] = (
     PerificSensorEntityDescription(
         key=ATTR_ENERGY_EXPORT_TOTAL,
         translation_key="energy_export_total",
+        packet="minute",
         device_class=SensorDeviceClass.ENERGY,
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
@@ -341,6 +381,9 @@ async def async_setup_entry(
                 ATTR_CURRENT_L1,
                 ATTR_CURRENT_L2,
                 ATTR_CURRENT_L3,
+                ATTR_MINUTE_CURRENT_L1,
+                ATTR_MINUTE_CURRENT_L2,
+                ATTR_MINUTE_CURRENT_L3,
                 ATTR_VOLTAGE_L1,
                 ATTR_VOLTAGE_L2,
                 ATTR_VOLTAGE_L3,
@@ -412,13 +455,10 @@ class PerificSensor(PerificEntity, SensorEntity):
             packet = newest_packet(latest_data)
             return self.entity_description.value_func(packet) if packet else None
         try:
-            if key in (ATTR_ENERGY_TOTAL, ATTR_ENERGY_EXPORT_TOTAL):
-                if latest_data.phase_minute is None:
-                    return None
-                return self.entity_description.value_func(latest_data.phase_minute)
-            if latest_data.phase_real_time is None:
+            packet = getattr(latest_data, f"phase_{self.entity_description.packet}")
+            if packet is None:
                 return None
-            return self.entity_description.value_func(latest_data.phase_real_time)
+            return self.entity_description.value_func(packet)
         
         except Exception as e:
             _LOGGER.exception("Error in native_value computation for sensor '%s' on device '%s': %s", self.entity_description.key, self.device.id, e)

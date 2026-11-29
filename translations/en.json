@@ -38,6 +38,18 @@
       "current_l3": {
         "name": "Current L3"
       },
+      "minute_current_l1": {
+        "name": "Minute Current L1",
+        "icon": "mdi:flash"
+      },
+      "minute_current_l2": {
+        "name": "Minute Current L2",
+        "icon": "mdi:flash"
+      },
+      "minute_current_l3": {
+        "name": "Minute Current L3",
+        "icon": "mdi:flash"
+      },
       "power_l1": {
         "name": "Power L1"
       },
