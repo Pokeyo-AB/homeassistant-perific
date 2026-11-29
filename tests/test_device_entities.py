@@ -220,3 +220,12 @@ def test_minute_currents_enabled_without_energy_counter():
     sensor = PerificSensor(_coordinator(no_counter), DEVICE.id, description)
     assert sensor.entity_registry_enabled_default is True
     assert sensor.native_value == 0.98
+
+
+def test_platforms_do_not_limit_parallel_updates():
+    # Entities read the shared coordinator; Home Assistant should not serialise them.
+    import perific_integration.binary_sensor as binary_sensor
+    import perific_integration.sensor as sensor
+
+    assert sensor.PARALLEL_UPDATES == 0
+    assert binary_sensor.PARALLEL_UPDATES == 0

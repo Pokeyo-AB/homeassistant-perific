@@ -1,6 +1,6 @@
 {
   "domain": "perific",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "name": "Perific",
   "codeowners": [
     "@pokeyo-ab"
@@ -10,15 +10,11 @@
     "recorder"
   ],
   "documentation": "https://github.com/Pokeyo-AB/homeassistant-perific",
-  "homekit": {},
   "iot_class": "cloud_polling",
   "quality_scale": "bronze",
   "requirements": [
     "aiohttp>=3.11.0",
     "pydantic>=2.10.0"
   ],
-  "ssdp": [],
-  "zeroconf": [],
-  "diagnostic": true,
   "issue_tracker": "https://github.com/Pokeyo-AB/homeassistant-perific/issues"
 }

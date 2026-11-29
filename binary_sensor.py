@@ -16,6 +16,9 @@ from homeassistant.util import dt as dt_util
 from .coordinator import PerificCoordinator
 from .entity import PerificEntity, newest_packet
 
+# All entities read the shared coordinator, so updates need no throttling.
+PARALLEL_UPDATES = 0
+
 # The meter sends a real-time packet every ~10 s and a minute packet every
 # minute; three minutes without either means it is offline.
 MAX_AGE = timedelta(minutes=3)

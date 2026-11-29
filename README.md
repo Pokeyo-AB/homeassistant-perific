@@ -101,6 +101,15 @@ into long-term statistics, back to the day the device was set up:
   full history there. Home Assistant then cannot calculate cost from a price sensor
   (imported statistics need a cost statistic), so you get kWh without cost.
 
+## Removal
+
+1. **Settings → Devices & services → Perific → ⋮ → Delete**.
+2. Uninstall **Perific** in the Marketplace / HACS (or delete
+   `/config/custom_components/perific`) and restart Home Assistant.
+
+The imported energy statistics stay in Home Assistant until you delete them under
+**Developer tools → Statistics**.
+
 ## Troubleshooting
 
 - **Everything is unavailable:** the Perific cloud has been unreachable for more

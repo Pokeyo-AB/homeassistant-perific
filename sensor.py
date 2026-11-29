@@ -62,6 +62,9 @@ from .entity import PerificEntity, newest_packet
 
 _LOGGER = logging.getLogger(__name__)
 
+# All entities read the shared coordinator, so updates need no throttling.
+PARALLEL_UPDATES = 0
+
 @dataclass(frozen=True, kw_only=True)
 class PerificSensorEntityDescription(SensorEntityDescription):
     value_func: Callable[[ItemPacket], float | None]
