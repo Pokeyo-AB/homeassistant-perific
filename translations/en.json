@@ -136,5 +136,19 @@
       "no_calibration": "None of your Perific devices needs calibrating: they report the meter's own energy (meter counter or optical sensor).",
       "not_loaded": "Perific is not running right now. Check that it is set up and loaded, then try again."
     }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Perific rejected the username or password. Sign in again."
+    },
+    "cannot_connect": {
+      "message": "Could not reach the Perific cloud. Home Assistant will try again."
+    },
+    "cloud_unavailable": {
+      "message": "No data from the Perific cloud for a few minutes."
+    },
+    "devices_unavailable": {
+      "message": "Could not fetch your Perific devices. Home Assistant will try again."
+    }
   }
 }

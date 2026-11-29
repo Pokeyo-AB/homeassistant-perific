@@ -355,3 +355,58 @@ async def test_unexpected_setup_error_fails_setup(hass):
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_ERROR
+
+
+# --- translated exceptions ---
+
+async def test_setup_errors_are_translated(hass):
+    from custom_components.perific.hub import CannotConnect
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="me@example.se",
+                            data={CONF_USERNAME: "me@example.se", CONF_PASSWORD: "pw"})
+    entry.add_to_hass(hass)
+    with patch(LOGIN, side_effect=CannotConnect("x")):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.error_reason_translation_key == "cannot_connect"
+
+
+async def test_coordinator_errors_are_translated(hass):
+    from types import SimpleNamespace
+
+    from homeassistant.exceptions import ConfigEntryAuthFailed
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    from custom_components.perific.coordinator import PerificCoordinator
+    from custom_components.perific.hub import InvalidAuth
+
+    async def rejected():
+        raise InvalidAuth("x")
+
+    async def down():
+        raise RuntimeError("x")
+
+    cases = (
+        (PerificCoordinator.update, SimpleNamespace(hub=SimpleNamespace(get_sensor_data=rejected), data=None, _last_success=None), ConfigEntryAuthFailed, "auth_failed"),
+        (PerificCoordinator.update, SimpleNamespace(hub=SimpleNamespace(get_sensor_data=down), data=None, _last_success=None), UpdateFailed, "cloud_unavailable"),
+        (PerificCoordinator.setup, SimpleNamespace(hub=SimpleNamespace(fetch_devices=down), devices=None), UpdateFailed, "devices_unavailable"),
+    )
+    for method, fake, error, key in cases:
+        try:
+            await method(fake)
+        except error as err:
+            assert err.translation_domain == DOMAIN and err.translation_key == key, key
+        else:
+            raise AssertionError(f"expected {error.__name__}")
+
+
+def test_every_exception_key_is_translated():
+    import json
+    import os
+
+    root = os.path.join(os.path.dirname(__file__), "..")
+    with open(os.path.join(root, "translations", "en.json")) as f:
+        exceptions = json.load(f)["exceptions"]
+    for key in ("auth_failed", "cannot_connect", "cloud_unavailable", "devices_unavailable"):
+        assert exceptions[key]["message"], key
