@@ -116,12 +116,71 @@ rebuilds the device's energy history with the new values. Devices with an optica
 sensor measure the meter's real energy and are not offered calibration.
 
 Keep in mind:
+- The fit can drift over months (one user saw the same calibration read 5–7 % low
+  on year-old history while matching the last months within 1 %). Re-fit it now
+  and then against recent meter data; saving rebuilds the whole history with the
+  new values, so pick a fit that suits the period you care about most.
 - With an offset, hours whose estimate is below offset ÷ scale import as 0 kWh,
   so a small night-time base load can disappear; check the fit against your
   meter at low load too.
 - Since 1.6.0 a device without a production channel has no *energy export*
   statistic any more (1.5.x could import bogus export there). If you added it to
   the Energy dashboard, remove it there.
+
+## Use cases
+
+- **Replace a P1 reader**: on a Perific One the *Energy Total* sensor is the
+  meter's own counter, so it can be the Energy dashboard's grid source with no
+  extra dongle or splitter on the HAN port.
+- **Find the busy phase**: the per-phase energy statistics show which phase
+  carries the load over days and months, which helps when moving a heater or
+  charger to another phase.
+- **Warn before the main fuse trips**: the per-phase current sensors update every
+  10 seconds; see the automation below.
+- **Solar on L4** (first-generation devices with a production channel): export
+  history from L4.
+
+## Examples
+
+**Notify when a phase stays above 18 A for five minutes** (adjust the entity IDs
+and the threshold to your fuse):
+
+```yaml
+alias: High load on a phase
+triggers:
+  - trigger: numeric_state
+    entity_id:
+      - sensor.lastbalancer_current_l1
+      - sensor.lastbalancer_current_l2
+      - sensor.lastbalancer_current_l3
+    above: 18
+    for: "00:05:00"
+actions:
+  - action: notify.notify
+    data:
+      message: "{{ trigger.to_state.name }} is at {{ trigger.to_state.state }} A"
+mode: single
+```
+
+**Energy per phase per day** as a Statistics graph card (use your device's item
+ID, shown on the device page as the serial number):
+
+```yaml
+type: statistics-graph
+title: Energy per phase
+entities:
+  - entity: perific:energy_import_l1_<item id>
+    name: L1
+  - entity: perific:energy_import_l2_<item id>
+    name: L2
+  - entity: perific:energy_import_l3_<item id>
+    name: L3
+stat_types:
+  - change
+chart_type: bar
+period: day
+days_to_show: 30
+```
 
 ## Removal
 
