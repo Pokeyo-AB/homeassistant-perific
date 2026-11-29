@@ -4,3 +4,5 @@
 pytest-homeassistant-custom-component==0.13.316
 # Runtime requirement from manifest.json; not pulled in by homeassistant.
 pydantic>=2.10.0
+# Coverage (CI requires at least 95 %); pytest-cov also comes with the harness.
+pytest-cov

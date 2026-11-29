@@ -229,3 +229,51 @@ def test_platforms_do_not_limit_parallel_updates():
 
     assert sensor.PARALLEL_UPDATES == 0
     assert binary_sensor.PARALLEL_UPDATES == 0
+
+
+def test_metadata_sensor_values():
+    full = Device(id=1743090273405, name="Lastbalancer", type="Phase", mac="c0:5d:89:a9:1e:5c",
+                  item_sub_type="EM2One", item_category="LocalPhysical", system_name="Hemma",
+                  time_zone="Europe/Stockholm", creation_time="2025-03-27T15:44:33")
+    coordinator = _coordinator()
+    coordinator.get_device.return_value = full
+    expected = {"MacAddress": "c0:5d:89:a9:1e:5c", "ItemId": 1743090273405, "Name": "Lastbalancer",
+                "SystemName": "Hemma", "ItemType": "Phase", "ItemSubType": "EM2One",
+                "ItemCategory": "LocalPhysical", "TimeZone": "Europe/Stockholm",
+                "CreationTime": "2025-03-27T15:44:33"}
+    for key, value in expected.items():
+        [description] = [d for d in SENSOR_TYPES if d.key == key]
+        assert PerificSensor(coordinator, full.id, description).native_value == value, key
+
+
+def test_sensor_without_data_is_unknown():
+    [description] = [d for d in SENSOR_TYPES if d.key == "current_l1"]
+    assert PerificSensor(_coordinator(None), DEVICE.id, description).native_value is None
+
+
+def test_entity_for_unknown_device_is_refused():
+    coordinator = _coordinator()
+    coordinator.get_device.return_value = None
+    [description] = [d for d in SENSOR_TYPES if d.key == "current_l1"]
+    try:
+        PerificSensor(coordinator, 999, description)
+    except ValueError:
+        return
+    raise AssertionError("expected ValueError")
+
+
+def test_coordinator_device_lookup():
+    from types import SimpleNamespace
+
+    from perific_integration.coordinator import PerificCoordinator, _settings_dict
+
+    item = SimpleNamespace(item_id=1, latest_packets="packets")
+    fake = SimpleNamespace(devices=[DEVICE], data=[item])
+    assert PerificCoordinator.get_device(fake, DEVICE.id) is DEVICE
+    assert PerificCoordinator.get_device(fake, 42) is None
+    assert PerificCoordinator.get_device_data(fake, 1) == "packets"
+    assert PerificCoordinator.get_device_data(fake, 2) is None
+    assert PerificCoordinator.get_device_data(SimpleNamespace(data=None), 1) is None
+    assert _settings_dict('{"phase": {"voltage": 240}}') == {"phase": {"voltage": 240}}
+    assert _settings_dict("not json") is None
+    assert _settings_dict([1]) is None
