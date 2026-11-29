@@ -31,8 +31,17 @@ class ItemPacketData(BaseModel):
     uavg: Optional[List[float]]  = Field(default=None, alias="uavg")
     hwi: Optional[float] = Field(default=None, alias="hwi")
     hwo: Optional[float] = Field(default=None, alias="hwo")
+    # Energy per phase for the packet's period (kWh): import / export
+    hwpi: Optional[List[float]] = Field(default=None, alias="hwpi")
+    hwpo: Optional[List[float]] = Field(default=None, alias="hwpo")
     # himin: Optional[List[float]] = Field(alias="himin")
     # himax: Optional[List[float]] = Field(alias="himax")
+
+
+class PhaseDataPoint(BaseModel):
+    """One row from /getphasedata. `ts` is local time without offset."""
+    ts: str = Field(alias="ts")
+    data: ItemPacketData = Field(alias="data")
 
 class ItemPacket(BaseModel):
     hdr: int = Field(alias="hdr")
@@ -130,6 +139,47 @@ class Client:
                     raise AuthenticationError("Unauthorized access")
                 else:
                     raise Exception(f"Failed to get account overview: {response.status} {response.text}")
+
+    async def getPhaseData(
+        self,
+        token: str,
+        item_id: int,
+        start: str,
+        end: str,
+        time_zone: str,
+        resolution: str = "Hour",
+    ) -> list[PhaseDataPoint]:
+        """Historic phase data between start and end (ISO strings with offset).
+
+        The API groups rows per day ([{"dt": ..., "data": [rows]}]); the groups
+        are flattened in order.
+        """
+        url = f"{self.host}/getphasedata"
+        headers = {
+            "X-Authorization": token,
+            "Content-Type": "application/json",
+        }
+        body = {
+            "ItemId": item_id,
+            "StartTime": start,
+            "EndTime": end,
+            "Resolution": resolution,
+            "GroupBy": "Day",
+            "TimeZone": time_zone,
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.put(url, headers=headers, json=body, timeout=30) as response:
+                if response.status == 200:
+                    groups = await response.json()
+                    return [
+                        PhaseDataPoint(**row)
+                        for group in groups or []
+                        for row in group.get("data") or []
+                    ]
+                elif response.status == 401:
+                    raise AuthenticationError("Unauthorized access")
+                else:
+                    raise Exception(f"Failed to get phase data: {response.status} {response.text}")
 
 class AuthenticationError(Exception):
     """Custom exception for authentication errors."""
