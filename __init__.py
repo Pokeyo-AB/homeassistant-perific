@@ -57,7 +57,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubConfigEntry) -> bool:
 
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
 
-        start_energy_statistics(hass, entry, hub, entry.runtime_data.devices)
+        coordinator = entry.runtime_data
+        # A callable, so devices added to the account later are imported too.
+        start_energy_statistics(hass, entry, hub, lambda: coordinator.devices)
         # New calibration: reload, so the energy history is rebuilt with it.
         # Only option changes count; e.g. re-authentication reloads by itself.
         loaded_options = dict(entry.options)
@@ -103,6 +105,15 @@ def start_energy_statistics(hass, entry, hub, devices) -> EnergyStatisticsImport
     # Ten minutes past the hour gives Perific time to close the previous hour.
     entry.async_on_unload(async_track_time_change(hass, _run, minute=10, second=0))
     return importer
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry
+) -> bool:
+    """Allow deleting a device only once it is no longer on the Perific account."""
+    current = {str(d.id) for d in getattr(getattr(entry, "runtime_data", None), "devices", [])}
+    ids = {str(i[1]) for i in device_entry.identifiers if i[0] == DOMAIN}
+    return not ids & current
 
 
 # TODO Update entry annotation

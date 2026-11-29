@@ -105,3 +105,59 @@ async def test_energy_history_through_the_real_recorder(hass):
     assert last[sid][0]["sum"] == 3.0  # 10:00 is the baseline, then +1 per hour
     # The importer reads it back the same way on its next run.
     assert (await importer._recorder_get_last(sid))[2] == 3.0
+
+
+# --- devices added to or removed from the Perific account ---
+
+ITEM2 = Item(ItemId=1800000000002, Name="Garage", SystemName="Garage", ItemCategory="LocalPhysical",
+             ItemType="Phase", ItemSubType="EM2One", MacAddress="aa:bb:cc:dd:ee:02",
+             TimeZone="Europe/Stockholm", CreationTime="2026-11-29T10:00:00")
+PACKETS2 = LatestItemPackets(**{**PACKETS.model_dump(by_alias=True), "ItemId": 1800000000002})
+
+
+async def _refresh_device_list(hass, entry, items, packets):
+    coordinator = entry.runtime_data
+    coordinator._devices_checked = None  # due for a device-list check
+    with patch(f"{HUB}.fetch_devices", return_value=items), patch(
+        f"{HUB}.get_sensor_data", return_value=packets
+    ):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+
+def _device(hass, item_id):
+    return dr.async_get(hass).async_get_device(identifiers={(DOMAIN, item_id)})
+
+
+async def test_new_device_gets_entities_without_reload(hass):
+    entry = await _setup(hass)
+    assert _device(hass, 1800000000002) is None
+    await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
+    assert _device(hass, 1800000000002) is not None
+    names = {s.attributes.get("friendly_name") for s in hass.states.async_all()}
+    assert "Garage Current L1" in names
+
+
+async def test_removed_device_disappears(hass):
+    entry = await _setup(hass)
+    await _refresh_device_list(hass, entry, [ITEM, ITEM2], [PACKETS, PACKETS2])
+    await _refresh_device_list(hass, entry, [ITEM2], [PACKETS2])
+    assert _device(hass, 1743090273405) is None
+    assert _device(hass, 1800000000002) is not None
+
+
+async def test_empty_device_list_removes_nothing(hass):
+    entry = await _setup(hass)
+    await _refresh_device_list(hass, entry, [], [])
+    assert _device(hass, 1743090273405) is not None
+
+
+async def test_only_devices_gone_from_the_account_can_be_deleted(hass):
+    from custom_components.perific import async_remove_config_entry_device
+
+    entry = await _setup(hass)
+    present = _device(hass, 1743090273405)
+    assert await async_remove_config_entry_device(hass, entry, present) is False
+    gone = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, 42)}, name="Old")
+    assert await async_remove_config_entry_device(hass, entry, gone) is True

@@ -137,6 +137,7 @@ def _update_fake(previous, last_success_age_s, result=None, error=None):
         return result
 
     return SimpleNamespace(hub=SimpleNamespace(get_sensor_data=get_sensor_data), data=previous,
+                           _devices_checked=float("inf"),  # device list not due for a check
                            _last_success=(time.monotonic() - last_success_age_s)
                            if last_success_age_s is not None else None)
 

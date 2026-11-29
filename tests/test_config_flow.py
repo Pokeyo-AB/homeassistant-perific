@@ -388,8 +388,8 @@ async def test_coordinator_errors_are_translated(hass):
         raise RuntimeError("x")
 
     cases = (
-        (PerificCoordinator.update, SimpleNamespace(hub=SimpleNamespace(get_sensor_data=rejected), data=None, _last_success=None), ConfigEntryAuthFailed, "auth_failed"),
-        (PerificCoordinator.update, SimpleNamespace(hub=SimpleNamespace(get_sensor_data=down), data=None, _last_success=None), UpdateFailed, "cloud_unavailable"),
+        (PerificCoordinator.update, SimpleNamespace(hub=SimpleNamespace(get_sensor_data=rejected), data=None, _last_success=None, _devices_checked=float("inf")), ConfigEntryAuthFailed, "auth_failed"),
+        (PerificCoordinator.update, SimpleNamespace(hub=SimpleNamespace(get_sensor_data=down), data=None, _last_success=None, _devices_checked=float("inf")), UpdateFailed, "cloud_unavailable"),
         (PerificCoordinator.setup, SimpleNamespace(hub=SimpleNamespace(fetch_devices=down), devices=None), UpdateFailed, "devices_unavailable"),
     )
     for method, fake, error, key in cases:
