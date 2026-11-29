@@ -1,98 +1,120 @@
-# Home Assistant Perific Custom Integration
+# Perific for Home Assistant
 
-An unofficial Home Assistant integration for Perific energy meters. It is not
-made or endorsed by Perific Technologies AB; the Perific name and logo (used as
-the integration icon) are their trademarks.
+An unofficial Home Assistant integration for [Perific](https://perific.com) energy
+meters. It reads your meter through the Perific cloud and gives you live current,
+voltage and power per phase, the meter's own energy counter, and hourly energy
+history (total and per phase) for the Energy dashboard.
 
-## Installation Instructions
+> Not made or endorsed by Perific Technologies AB. The Perific name and logo (used
+> as the integration icon) are their trademarks.
 
-### HACS / Marketplace (recommended)
+## Supported devices
 
-Add `https://github.com/Pokeyo-AB/homeassistant-perific` as a custom repository
-(category: Integration) in HACS, or in Settings → Marketplace → Add from link on
-Home Assistant 2026.11+. Install **Perific Meter** and restart Home Assistant.
+| Device | Status |
+|---|---|
+| **Perific One** (`EM2One`, reads the meter's HAN port) | Supported: all sensors and energy statistics |
+| **Perific Max** (`EM2Max`) | Expected to work like the One; not verified |
+| First-generation devices (current / optical sensor, shown as "Perific (older model)") | Current per phase; voltage, power and energy only if the device reports them |
+| Perific Flow, Hub and other products | Not yet: see [#14](https://github.com/Pokeyo-AB/homeassistant-perific/issues/14) |
 
-If you installed it earlier with `git clone`, delete
-`/config/custom_components/homeassistant-perific` first: both copies register the
-`perific` domain and conflict.
+You need a Perific account (the one you use in the Perific app) and Home Assistant
+2025.4 or newer. The integration icon needs Home Assistant 2026.3 or newer.
 
-### Manual install
+## Installation
 
-### 1. Download the Integration
+### Marketplace / HACS (recommended)
 
-Open a terminal on your Home Assistant server and run:
+1. On Home Assistant 2026.11+: **Settings → Marketplace → Add from link**, and add
+   `https://github.com/Pokeyo-AB/homeassistant-perific`.
+   With HACS: **HACS → ⋮ → Custom repositories**, the same URL, category *Integration*.
+2. Install **Perific Meter** and restart Home Assistant.
+3. **Settings → Devices & services → Add integration → Perific Meter**, and sign in
+   with your Perific account.
 
-```sh
-cd /config/custom_components
-git clone https://github.com/Pokeyo-AB/homeassistant-perific.git homeassistant-perific
-```
+Updates then show up in the Marketplace / HACS like any other integration.
 
-### 2. Restart Home Assistant
+<details>
+<summary>Manual installation</summary>
 
-- Go to **Settings > System > Restart** in Home Assistant, or run:
-  ```sh
-  ha core restart
-  ```
+Copy the contents of this repository into `/config/custom_components/perific/` and
+restart Home Assistant. You update by replacing the folder.
 
-### 3. Configure the Integration
+</details>
 
-- After restart, go to **Settings > Devices & Services > Integrations**.
-- Click "Add Integration" and search for "Perific" (or the integration name).
-- Follow the setup instructions.
+> **Upgrading from an old `git clone` install?** Delete
+> `/config/custom_components/homeassistant-perific` before installing through the
+> Marketplace / HACS. Both copies register the `perific` domain and conflict. Your
+> configuration is kept.
 
----
+## What you get
+
+Each Perific meter becomes a device with these entities:
+
+| Entity | Notes |
+|---|---|
+| Current L1–L3 | Real-time, every 10 seconds |
+| Voltage L1–L3 | |
+| Power L1–L3, Power total | Voltage × current (apparent power). Reads higher than real consumption for motors and electronics; use the energy figures below for consumption |
+| Energy Total | The meter's own import counter (kWh). Exact, and the right source for the Energy dashboard |
+| Energy Export Total | Exported energy (solar), if the device reports it |
+| Wi-Fi signal, Firmware, Meter online | Diagnostics. *Meter online* turns off when Perific has had no data from the meter for 3 minutes |
+| MAC address, Item ID, Model, Time zone, … | Diagnostics, disabled by default |
+
+The device page shows the model (e.g. *Perific One*), the firmware and the serial
+number.
 
 ## Energy dashboard
 
-The integration copies the meter's own kWh counter into Home Assistant's
-long-term statistics, hour by hour:
+**Recommended setup:** use **Energy Total** as the grid consumption source in
+**Settings → Dashboards → Energy**, with a price sensor (for example from Nord Pool,
+plus your grid fees and taxes). Home Assistant then calculates the cost per hour
+by itself.
 
-- `Perific <device> energy import` (`perific:energy_import_<item id>`)
-- `Perific <device> energy export` (`perific:energy_export_<item id>`), when the device reports export
-- `Perific <device> energy import L1` / `L2` / `L3` (`perific:energy_import_l1_<item id>`, …): energy per phase, for statistics graphs (e.g. to see which phase carries the load)
+### Energy history
 
-Use these as the grid consumption (and return) sources in **Settings → Dashboards →
-Energy**. On first start the integration backfills history from the device's
-first data, which can take a few minutes; after that it adds each completed hour,
-and fills in any hours it missed while Home Assistant or the Perific cloud was down. Statistics added in a later
-version are backfilled once on their first run.
-The newest hour shows up about an hour late. For live values use the **Energy
-Total** sensor.
+The integration also copies the meter's hourly history from the Perific cloud
+into long-term statistics, back to the day the device was set up:
 
-The **Power** sensors are voltage × current (apparent power) and read higher than
-the real consumption for motors and electronics; use the energy statistics for
-consumption and cost.
+| Statistic | ID |
+|---|---|
+| Perific *device* energy import | `perific:energy_import_<item id>` |
+| Perific *device* energy export | `perific:energy_export_<item id>` (when reported) |
+| Perific *device* energy import L1 / L2 / L3 | `perific:energy_import_l1_<item id>`, … |
 
----
+- The first start backfills the history, which takes a few minutes. After that,
+  every completed hour is added at ten past the hour, and hours missed while Home
+  Assistant or the Perific cloud was down are filled in. The newest hour therefore
+  shows up about an hour late.
+- Show them in a **Statistics graph** card, for example energy per phase per day
+  to see which phase carries the load.
+- You can also pick *energy import* as the Energy dashboard's grid source to see the
+  full history there. Home Assistant then cannot calculate cost from a price sensor
+  (imported statistics need a cost statistic), so you get kWh without cost.
 
-## Sample Configuration
+## Troubleshooting
 
-Add the following to your `configuration.yaml`:
+- **Everything is unavailable:** the Perific cloud has been unreachable for more
+  than 3 minutes, or the sign-in failed. Shorter outages keep the last values.
+  Check **Settings → System → Logs** for `perific`.
+- **Meter online is off:** Perific is reachable, but has no fresh data from the
+  meter. Check the meter's Wi-Fi (see *Wi-Fi signal*) and power.
+- **Energy Total is unknown:** your device does not report an energy counter
+  (older firmware). Current and voltage still work.
 
-```yaml
-utility_meter:
-  monthly_energy:
-    source: sensor.energiforbrukning
-    cycle: monthly
-  daily_energy:
-    source: sensor.energiforbrukning
-    cycle: daily
+## Development
 
-sensor:
-  - platform: integration
-    name: "Energiförbrukning"
-    unique_id: house_energy_total
-    source: sensor.lastbalancer_perific_lastbalancer_power_total
-    method: left
-    round: 3
+The repository root is the integration package. Tests:
+
+```bash
+python -m venv venv && . venv/bin/activate
+pip install -r requirements_test.txt
+cd tests && python -m pytest -q
 ```
 
-- Adjust the sensor names as needed to match your setup.
-- Restart Home Assistant after updating your configuration.
+GitHub Actions runs them on every push and pull request. Issues and pull requests
+are welcome; for a new device type, a sample `getlatestpackets` response (from the
+Perific web app's network tab, with IDs blurred) helps a lot.
 
----
+## License
 
-**Note:**
-
-- Keep your token secure and do not share it.
-- You can remove the token from your GitHub account after installation if you wish.
+[MIT](LICENSE)
