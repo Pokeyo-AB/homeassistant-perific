@@ -13,6 +13,9 @@ if TYPE_CHECKING:
     from .perific import PhaseDataPoint
 
 HOUR = timedelta(hours=1)
+# A drop below this share of the previous reading is a counter reset (as HA's
+# total_increasing sensors do); smaller dips are glitches and count as zero.
+RESET_RATIO = 0.9
 
 
 def hourly_counter(
@@ -20,7 +23,8 @@ def hourly_counter(
 ) -> list[tuple[datetime, float]]:
     """Return (hour start in UTC, counter) for points that carry `field`.
 
-    Perific timestamps are local wall time without an offset. When clocks go
+    Perific fills hours it has no data for with 0, so 0 counts as missing (the
+    Perific web app skips zero readings the same way). Perific timestamps are local wall time without an offset. When clocks go
     back, the repeated hour comes twice with the same timestamp; the second
     one is the later (standard time) hour.
     """
@@ -32,7 +36,7 @@ def hourly_counter(
         fold = 1 if naive == previous_naive else 0
         previous_naive = naive
         value = getattr(point.data, field, None)
-        if value is None:
+        if value is None or value <= 0:
             continue
         start = naive.replace(tzinfo=tz, fold=fold).astimezone(timezone.utc)
         if start in seen:
@@ -51,7 +55,9 @@ def build_rows(
     """Turn counter readings into statistic rows with a running sum.
 
     Each reading is the counter at the end of its hour. The sum only grows:
-    a drop in the counter is a reset, and the new reading counts in full.
+    a drop below RESET_RATIO of the previous reading is a reset (the new
+    reading counts in full); a smaller dip counts as zero and the previous
+    reading stays the reference.
     Without history the first row is the baseline (sum 0). The running hour
     is never included.
     """
@@ -61,10 +67,14 @@ def build_rows(
     for start, value in counter:
         if start + HOUR > now:
             break
-        if previous is not None:
-            total += value - previous if value >= previous else value
+        if previous is None or value >= previous:
+            if previous is not None:
+                total += value - previous
+            previous = value
+        elif value < RESET_RATIO * previous:
+            total += value
+            previous = value
         rows.append({"start": start, "state": value, "sum": total})
-        previous = value
     return rows
 
 
@@ -91,17 +101,23 @@ def statistic_id(kind: str, item_id: int) -> str:
 
 
 def _metadata(kind: str, device) -> dict:
-    from homeassistant.components.recorder.models import StatisticMeanType
+    from homeassistant.components.recorder.models import (
+        StatisticMeanType,
+        StatisticMetaData,
+    )
 
-    return {
+    metadata = {
         "statistic_id": statistic_id(kind, device.id),
         "source": "perific",
         "name": f"Perific {device.name} energy {kind}",
         "unit_of_measurement": "kWh",
-        "unit_class": "energy",
         "has_sum": True,
         "mean_type": StatisticMeanType.NONE,
     }
+    # unit_class is newer than HA 2025.4, whose recorder rejects unknown keys.
+    if "unit_class" in StatisticMetaData.__annotations__:
+        metadata["unit_class"] = "energy"
+    return metadata
 
 
 class EnergyStatisticsImporter:
@@ -123,6 +139,9 @@ class EnergyStatisticsImporter:
         self._add = add or self._recorder_add
         self._chunk = chunk
         self._lock = asyncio.Lock()
+        # device id -> first hour not yet fetched (kept in memory), so a device
+        # or kind without counters is not fetched from the start every hour.
+        self._fetched_to: dict[int, datetime] = {}
 
     async def async_run(self, now: datetime | None = None) -> None:
         """Import every complete hour not yet in the statistics."""
@@ -142,11 +161,15 @@ class EnergyStatisticsImporter:
             last = await self._get_last(statistic_id(kind, device.id))
             state[kind] = list(last) if last else [None, None, None]
 
-        # Continue after the oldest kind that has history. A kind the device
-        # never reports (e.g. export without solar) has none; it must not make
-        # every run fetch the whole history again.
+        # Continue after the newest stored hour, or after what this importer
+        # already fetched. A kind the device never reports, or stopped
+        # reporting, must not make every run fetch old history again.
         known = [s[0] for s in state.values() if s[0] is not None]
-        fetch_from = min(known) + HOUR if known else self._first_hour(device, tz, now)
+        fetch_from = max(known) + HOUR if known else self._first_hour(device, tz, now)
+        if device.id in self._fetched_to:
+            fetch_from = max(fetch_from, self._fetched_to[device.id])
+        # The running hour is never imported, so the next run fetches it again.
+        complete_until = now.replace(minute=0, second=0, microsecond=0)
 
         chunk_start = fetch_from
         while chunk_start + HOUR <= now:
@@ -163,6 +186,7 @@ class EnergyStatisticsImporter:
                     "Perific energy import for %s stopped at %s: %s; continuing next hour",
                     device.name, chunk_start, err,
                 )
+                self._fetched_to[device.id] = min(chunk_start, complete_until)
                 return
 
             for kind, field in KINDS:
@@ -177,6 +201,7 @@ class EnergyStatisticsImporter:
                     self._add(_metadata(kind, device), rows)
                     state[kind] = [rows[-1]["start"], rows[-1]["state"], rows[-1]["sum"]]
             chunk_start = chunk_end
+        self._fetched_to[device.id] = min(chunk_start, complete_until)
 
     @staticmethod
     def _first_hour(device, tz: ZoneInfo, now: datetime) -> datetime:

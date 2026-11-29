@@ -53,8 +53,26 @@ def test_null_hwi_skipped():
 
 
 def test_export_field():
-    points = [_p("2026-11-01T01:00:00", 100.0, 0.0), _p("2026-11-01T02:00:00", 101.0)]
-    assert [c for _, c in hourly_counter(points, "hwo", STHLM)] == [0.0]
+    points = [_p("2026-11-01T01:00:00", 100.0, 3.0), _p("2026-11-01T02:00:00", 101.0)]
+    assert [c for _, c in hourly_counter(points, "hwo", STHLM)] == [3.0]
+
+
+def test_zero_reading_is_missing():
+    # Perific fills empty slots with 0; the web app skips them too.
+    points = [_p("2026-11-01T01:00:00", 10000.0, 0.0), _p("2026-11-01T02:00:00", 0.0),
+              _p("2026-11-01T03:00:00", 10001.0)]
+    assert [c for _, c in hourly_counter(points, "hwi", STHLM)] == [10000.0, 10001.0]
+    assert hourly_counter(points, "hwo", STHLM) == []
+
+
+def test_small_dip_is_not_a_reset():
+    rows = build_rows([(_h(0), 10000.0), (_h(1), 9999.9), (_h(2), 10001.0)], None, None, LATER)
+    assert [round(r["sum"], 6) for r in rows] == [0.0, 0.0, 1.0]
+
+
+def test_large_drop_is_a_reset():
+    rows = build_rows([(_h(0), 10000.0), (_h(1), 50.0), (_h(2), 60.0)], None, None, LATER)
+    assert [round(r["sum"], 6) for r in rows] == [0.0, 50.0, 60.0]
 
 
 def test_running_hour_excluded():
@@ -217,3 +235,40 @@ def test_v2_device_creates_nothing():
     imp, added = _importer(V2Hub([]))
     asyncio.run(imp.async_run(NOW))
     assert added == []
+
+
+def test_device_without_counters_is_not_refetched():
+    class V2Hub(FakeHub):
+        async def get_phase_data(self, item_id, start, end, time_zone):
+            self.calls.append((start, end))
+            return [PhaseDataPoint(ts="2026-11-01T10:00:00", data={"iavg": [1, 2, 3, 0]})]
+
+    hub = V2Hub([])
+    imp, _ = _importer(hub)
+    imp._devices = [Device(id=1, name="Old", type="Phase", creation_time="2026-09-01T00:00:00",
+                           time_zone="Europe/Stockholm")]
+    asyncio.run(imp.async_run(NOW))
+    first_run_calls = len(hub.calls)
+    asyncio.run(imp.async_run(NOW + timedelta(hours=1)))
+    assert first_run_calls > 5
+    assert len(hub.calls) - first_run_calls == 1
+
+
+def test_kind_that_stopped_does_not_force_refetch():
+    import_last = (datetime(2026, 11, 1, 12, tzinfo=UTC), 103.0, 3.0)
+    export_last = (datetime(2026, 10, 1, 12, tzinfo=UTC), 5.0, 0.0)
+    hub = FakeHub([("2026-11-01T14:00:00", 104.0, None)])
+    imp, _ = _importer(hub, last={"perific:energy_import_1": import_last,
+                                  "perific:energy_export_1": export_last})
+    asyncio.run(imp.async_run(NOW))
+    assert len(hub.calls) == 1
+    assert hub.calls[0][0].startswith("2026-11-01T14:00:00")
+
+
+def test_metadata_matches_running_recorder():
+    from homeassistant.components.recorder.models import StatisticMetaData
+
+    from perific_integration.energy_statistics import _metadata
+
+    allowed = set(StatisticMetaData.__annotations__)
+    assert set(_metadata("import", DEVICE)) <= allowed
