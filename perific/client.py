@@ -19,6 +19,9 @@ class Item(BaseModel):
     mac_address: str = Field(alias="MacAddress")
     time_zone: str = Field(alias="TimeZone")
     creation_time: str = Field(alias="CreationTime")
+    # Device settings from the Perific app (a dict, or a JSON string); on
+    # first-generation devices: phase.voltage and phase.nodelist[].multiplyfactor.
+    user_settings: dict | str | None = Field(default=None, alias="UserSettings")
     
 class AccountOverviewResponse(BaseModel):
     items: list[Item] = Field(alias="Items")

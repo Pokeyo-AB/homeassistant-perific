@@ -89,10 +89,11 @@ into long-term statistics, back to the day the device was set up:
 - Show them in a **Statistics graph** card, for example energy per phase per day
   to see which phase carries the load.
 - On first-generation devices the history is worked out the way the Perific app
-  does it: the hourly average current × voltage (measured, else 230 V), with L4 as
-  production (export), or the optical sensor's energy counter when there is one.
-  Current × voltage ignores the power factor, so it reads somewhat high; the
-  per-channel multiply factor from the Perific settings is not applied yet.
+  does it: the hourly average current × voltage (measured, else the voltage set in
+  the Perific app, else 230 V), with L4 as production (export, times the L4
+  multiply factor from the Perific settings), or the optical sensor's energy
+  counter when there is one. Current × voltage ignores the power factor, so it
+  reads somewhat high.
 - You can also pick *energy import* as the Energy dashboard's grid source to see the
   full history there. Home Assistant then cannot calculate cost from a price sensor
   (imported statistics need a cost statistic), so you get kWh without cost.

@@ -557,3 +557,29 @@ def test_em1_device_statistics_imported():
     assert [round(r["sum"], 6) for r in by_id["perific:energy_import_l1_1"]] == [0.23, 0.69]
     assert [round(r["sum"], 6) for r in by_id["perific:energy_import_1"]] == [1.38, 2.76]
     assert [round(r["sum"], 6) for r in by_id["perific:energy_export_1"]] == [0.115, 0.115]
+
+
+def test_em1_settings_voltage_and_l4_factor():
+    from perific_integration.energy_statistics import em1_settings
+
+    settings = {"phase": {"type": "3P+1P", "voltage": 240, "nodelist": [
+        {"type": "3P", "multiplyfactor": 1}, {"type": "1P", "multiplyfactor": 3}]}}
+    voltage, l4_factor = em1_settings(settings)
+    assert (voltage, l4_factor) == (240, 3)
+    assert em1_settings({}) == (230.0, 1)
+    assert em1_settings(None) == (230.0, 1)
+    assert em1_settings({"phase": {"type": "3P", "nodelist": [{"type": "1P", "multiplyfactor": 3}]}}) == (230.0, 1)
+
+    d = _data(iavg=[1.0, 0.0, 0.0, 1.0])  # no measured voltage
+    assert round(em1_hour_kwh(d, "import_l1", voltage=240), 6) == 0.24
+    assert round(em1_hour_kwh(d, "export", voltage=240, l4_factor=3), 6) == 0.72
+
+
+def test_device_keeps_user_settings():
+    from perific_integration.coordinator import device_from_item
+    from perific_integration.perific.client import Item
+
+    item = Item(ItemId=1, Name="Effektvakt", SystemName=None, ItemCategory="LocalPhysical",
+                ItemType="Phase", ItemSubType="CurrentSensor", MacAddress="aa:bb", TimeZone="Europe/Stockholm",
+                CreationTime="2025-01-01T00:00:00", UserSettings={"phase": {"voltage": 240}})
+    assert device_from_item(item).user_settings == {"phase": {"voltage": 240}}

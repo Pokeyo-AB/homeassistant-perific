@@ -186,9 +186,9 @@ KINDS = (
 
 # First-generation (EM1) devices have no meter counter. Their energy is worked
 # out the way the Perific app does it: hourly average current x voltage (the
-# measured voltage, else 230 V), or, with an optical sensor on the meter's
-# LED, its watt-second counter. The app's per-channel multiply factor (from
-# the device settings) is not applied yet.
+# measured voltage, else the voltage in the device settings, else 230 V), or,
+# with an optical sensor on the meter's LED, its watt-second counter. L4
+# (production) uses the multiply factor of the settings' "1P" node.
 KINDS_EM1 = (
     Kind("import", "import", "em1"),
     Kind("export", "export", "em1"),
@@ -208,8 +208,29 @@ def kinds_for(device) -> tuple[Kind, ...]:
     return KINDS
 
 
-def _em1_phase_kwh(data, channel: int) -> float | None:
-    """kWh in one hour on a channel: average current (A) x voltage / 1000."""
+def em1_settings(user_settings) -> tuple[float, float]:
+    """(voltage, L4 multiply factor) from a first-gen device's settings.
+
+    As the Perific app reads them: phase.voltage (230 if unset), and the
+    multiply factor of the "1P" node when the phase type includes "1P".
+    """
+    phase = (user_settings or {}).get("phase") or {}
+    voltage = phase.get("voltage")
+    voltage = voltage if isinstance(voltage, (int, float)) and voltage > 0 else NOMINAL_VOLTAGE
+    l4_factor = 1
+    if "1P" in str(phase.get("type") or ""):
+        node = next((n for n in phase.get("nodelist") or [] if n.get("type") == "1P"), None)
+        factor = node.get("multiplyfactor") if node else None
+        if isinstance(factor, (int, float)) and factor > 0:
+            l4_factor = factor
+    return voltage, l4_factor
+
+
+def _em1_phase_kwh(data, channel: int, voltage: float = NOMINAL_VOLTAGE) -> float | None:
+    """kWh in one hour on a channel: average current (A) x voltage / 1000.
+
+    The measured voltage wins when the device reports one.
+    """
     currents = data.iavg
     if not currents or len(currents) <= channel or currents[channel] is None:
         return None
@@ -217,26 +238,29 @@ def _em1_phase_kwh(data, channel: int) -> float | None:
     volt = next(
         (v for v in (voltages[channel] if len(voltages) > channel else None,
                      voltages[0] if voltages else None) if v and v > 0),
-        NOMINAL_VOLTAGE,
+        voltage,
     )
     return currents[channel] * volt / 1000
 
 
-def em1_hour_kwh(data, kind_key: str) -> float | None:
+def em1_hour_kwh(
+    data, kind_key: str, voltage: float = NOMINAL_VOLTAGE, l4_factor: float = 1
+) -> float | None:
     """Energy of one hourly EM1 row for a statistic, or None if unknown.
 
-    L4 (channel 4) is production, so it becomes export.
+    L4 (channel 4) is production, so it becomes export (times its factor).
     """
     if kind_key == "import":
         if data.eyeemax and data.eyeemin:
             delta = data.eyeemax[0] - data.eyeemin[0]
             return delta / 1000 / 3600 if delta >= 0 else None
-        phases = [_em1_phase_kwh(data, c) for c in range(3)]
+        phases = [_em1_phase_kwh(data, c, voltage) for c in range(3)]
         return None if any(p is None for p in phases) else sum(phases)
     if kind_key == "export":
-        return _em1_phase_kwh(data, 3)
+        l4 = _em1_phase_kwh(data, 3, voltage)
+        return None if l4 is None else l4 * l4_factor
     if kind_key.startswith("import_l"):
-        return _em1_phase_kwh(data, int(kind_key[-1]) - 1)
+        return _em1_phase_kwh(data, int(kind_key[-1]) - 1, voltage)
     return None
 
 
@@ -398,10 +422,12 @@ class EnergyStatisticsImporter:
         last_start, last_state, last_sum = state[kind.key]
         is_counter = kind.index is None and kind.field != "em1"
         if kind.field == "em1":
+            voltage, l4_factor = em1_settings(getattr(device, "user_settings", None))
             values = [
                 (start, v)
                 for start, v in _hourly_values(
-                    points, tz, chunk_start, lambda d: em1_hour_kwh(d, kind.key)
+                    points, tz, chunk_start,
+                    lambda d: em1_hour_kwh(d, kind.key, voltage, l4_factor),
                 )
                 if v >= 0
             ]

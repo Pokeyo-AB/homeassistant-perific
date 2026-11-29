@@ -1,5 +1,6 @@
 from datetime import timedelta
 import time
+import json
 import logging
 from pydantic import BaseModel
 
@@ -27,6 +28,17 @@ class Device(BaseModel):
     item_sub_type: str|None = None
     item_category: str|None = None
     system_name: str|None = None
+    user_settings: dict|None = None
+
+
+def _settings_dict(value) -> dict | None:
+    """UserSettings arrive as a dict or as a JSON string."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
 def device_from_item(item) -> Device:
@@ -41,6 +53,7 @@ def device_from_item(item) -> Device:
         item_sub_type=item.item_sub_type,
         item_category=item.item_category,
         system_name=item.system_name,
+        user_settings=_settings_dict(getattr(item, "user_settings", None)),
     )
 
 class PerificCoordinator(DataUpdateCoordinator[list[LatestItemPackets]]):
