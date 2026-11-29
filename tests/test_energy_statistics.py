@@ -336,3 +336,15 @@ def test_hourly_run_across_dst_end_keeps_every_hour():
     asyncio.run(imp.async_run(datetime(2025, 10, 26, 3, 5, tzinfo=UTC)))
     starts = [r["start"] for r in added[0][1]]
     assert starts == [datetime(2025, 10, 26, 1, tzinfo=UTC), datetime(2025, 10, 26, 2, tzinfo=UTC)]
+
+
+def test_dst_both_repeated_rows_at_window_start():
+    # If Perific trims by wall time it returns both 02:00 rows for a window starting
+    # at the second 02:00; they must still map to the first and second occurrence.
+    points = [_p("2025-10-26T02:00:00", 2.0), _p("2025-10-26T02:00:00", 3.0),
+              _p("2025-10-26T03:00:00", 4.0)]
+    window_start = datetime(2025, 10, 26, 1, tzinfo=UTC)
+    result = hourly_counter(points, "hwi", STHLM, window_start)
+    assert result == [(datetime(2025, 10, 26, 0, tzinfo=UTC), 2.0),
+                      (datetime(2025, 10, 26, 1, tzinfo=UTC), 3.0),
+                      (datetime(2025, 10, 26, 2, tzinfo=UTC), 4.0)]

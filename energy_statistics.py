@@ -38,7 +38,11 @@ def hourly_counter(
     if window_start is not None:
         local_start = window_start.astimezone(tz)
         if local_start.fold == 1:
-            previous_naive = local_start.replace(tzinfo=None, fold=0)
+            naive_start = local_start.replace(tzinfo=None, fold=0)
+            # Only a lone row for the repeated hour is the later one; if the API
+            # returned both, the normal first/second order applies.
+            if sum(1 for p in points if p.ts and datetime.fromisoformat(p.ts) == naive_start) == 1:
+                previous_naive = naive_start
     for point in points:
         naive = datetime.fromisoformat(point.ts)
         fold = 1 if naive == previous_naive else 0
